@@ -23,4 +23,15 @@ object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
       .map(Chunk.fromIterable(_))
       .refineOrDie { case e: CsvParser.Error => e }
   }
+
+  override protected def parseChunks(chunks: Iterable[String], options: CsvParser.Options) = {
+    val input = chunks.foldLeft(Stream.empty: Stream[Task, String])(_ ++ Stream.emit(_))
+    input
+      .through(Fs2CsvParser.parse(options))
+      .map(_.toList)
+      .compile
+      .toList
+      .map(Chunk.fromIterable(_))
+      .refineOrDie { case e: CsvParser.Error => e }
+  }
 }

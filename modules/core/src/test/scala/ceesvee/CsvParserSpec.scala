@@ -86,6 +86,11 @@ object CsvParserSpec extends ZIOSpecDefault
     ZIO.attempt(Chunk.fromIterator(result)).refineOrDie { case e: CsvParser.Error => e }
   }
 
+  override protected def parseChunks(chunks: Iterable[String], options: CsvParser.Options) = {
+    val result = CsvParser.parse[List](chunks.iterator, options)
+    ZIO.attempt(Chunk.fromIterator(result)).refineOrDie { case e: CsvParser.Error => e }
+  }
+
   override protected def parseLine(line: String, options: CsvParser.Options) = {
     CsvParser.parseLine[List](line, options)
   }
@@ -100,6 +105,11 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
 
   protected def parse(
     lines: Iterable[String],
+    options: CsvParser.Options,
+  ): ZIO[Any, CsvParser.Error, Chunk[List[String]]]
+
+  protected def parseChunks(
+    chunks: Iterable[String],
     options: CsvParser.Options,
   ): ZIO[Any, CsvParser.Error, Chunk[List[String]]]
 
@@ -139,6 +149,30 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
       test("oversized state") {
         val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
         parse(List("abcd"), options).either.map { result =>
+          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+      },
+      test("CRLF split across chunks at maximum line length") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        parseChunks(List("abc\r", "\ndef"), options).map { result =>
+          assertTrue(result == Chunk(List("abc"), List("def")))
+        }
+      },
+      test("trailing CR at EOF counts toward maximum line length") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        parseChunks(List("abc\r"), options).either.map { result =>
+          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+      },
+      test("CR followed by non-LF counts toward maximum line length") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        parseChunks(List("abc\r", "d"), options).either.map { result =>
+          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+      },
+      test("CR inside quotes counts toward maximum line length") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        parseChunks(List("\"ab\r", "\n\""), options).either.map { result =>
           assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
         }
       },

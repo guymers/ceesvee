@@ -62,6 +62,11 @@ object CsvParserVectorSpec extends ZIOSpecDefault
     ZIO.attempt(Chunk.fromIterator(result)).refineOrDie { case e: CsvParser.Error => e }
   }
 
+  override protected def parseChunks(chunks: Iterable[String], options: CsvParser.Options) = {
+    val result = CsvParserVector.parse[List](chunks.iterator.map(_.getBytes(charset)), options)
+    ZIO.attempt(Chunk.fromIterator(result)).refineOrDie { case e: CsvParser.Error => e }
+  }
+
   override protected def parseLine(line: String, options: CsvParser.Options) = {
     CsvParserVector.parseLine[List](line.getBytes(charset), options)
   }

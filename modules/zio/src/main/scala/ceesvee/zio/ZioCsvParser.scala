@@ -56,17 +56,17 @@ object ZioCsvParser {
           }
 
         case Some(strings) =>
-          stateRef.get.flatMap { case State(leftover, _, _) =>
-            failWhenLineTooLong(leftover, options)
+          stateRef.get.flatMap { state =>
+            failWhenLineTooLong(state.pendingLineLength, options)
           } *> stateRef.modify(splitStrings(strings, _).swap)
 
       }).tap { lines =>
-        ZIO.foreachDiscard(lines)(failWhenLineTooLong(_, options))
+        ZIO.foreachDiscard(lines)(line => failWhenLineTooLong(line.length, options))
       }
     }
   }
 
-  private def failWhenLineTooLong(line: String, options: CsvParser.Options) =
+  private def failWhenLineTooLong(length: Int, options: CsvParser.Options) =
     ZIO.fail(Error.LineTooLong(options.maximumLineLength))
-      .when(line.length > options.maximumLineLength)
+      .when(length > options.maximumLineLength)
 }

@@ -56,18 +56,20 @@ object CsvParserVector {
         toOutput.dequeue()
       } else {
         val leftover = state.leftover
-        if (leftover.length > options.maximumLineLength) {
-          throw Error.LineTooLong(options.maximumLineLength)
-        }
-
         if (!chunks.hasNext) {
-          if (leftover.nonEmpty) {
+          if (leftover.length > options.maximumLineLength) {
+            throw Error.LineTooLong(options.maximumLineLength)
+          } else if (leftover.nonEmpty) {
             state = State.initial
             leftover
           } else {
             throw new NoSuchElementException("next on empty iterator")
           }
         } else {
+          if (state.pendingLineLength > options.maximumLineLength) {
+            throw Error.LineTooLong(options.maximumLineLength)
+          }
+
           val bytes = chunks.next()
           val (newState, lines) = splitBytes(bytes, state)
           lines.foreach { line =>
@@ -87,7 +89,16 @@ object CsvParserVector {
     val leftover: Array[Byte],
     val insideQuote: Boolean,
     val prevCarriageReturn: Boolean,
-  )
+  ) {
+    // A trailing '\r' outside quotes may be the start of a '\r\n' split across chunks.
+    private[ceesvee] def pendingLineLength: Int = {
+      if (prevCarriageReturn && leftover.nonEmpty) {
+        leftover.length - 1
+      } else {
+        leftover.length
+      }
+    }
+  }
   private[ceesvee] object State {
     val initial: State = new State(
       leftover = Array.emptyByteArray,

@@ -18,4 +18,13 @@ object ZioCsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite
       .runCollect
       .mapError { case e: CsvParser.Error.LineTooLong => e }
   }
+
+  override protected def parseChunks(chunks: Iterable[String], options: CsvParser.Options) = {
+    val input = ZStream.fromIterable(chunks).rechunk(1)
+    input
+      .via(ZioCsvParser.parse(options))
+      .map(_.toList)
+      .runCollect
+      .mapError { case e: CsvParser.Error.LineTooLong => e }
+  }
 }
