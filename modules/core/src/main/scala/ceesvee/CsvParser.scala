@@ -265,7 +265,7 @@ object CsvParser {
           }
         }
 
-        insideQuoteIndex = insideQuoteIndex - sliceStart
+        insideQuoteIndex = if (insideQuote) insideQuoteIndex - sliceStart else -1
         previousCarriageReturn = concat(i - 1) == '\r'
         leftover = concat.substring(sliceStart, concat.length)
       }

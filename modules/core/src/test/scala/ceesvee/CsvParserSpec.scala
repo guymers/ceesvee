@@ -58,9 +58,24 @@ object CsvParserSpec extends ZIOSpecDefault
     },
   )
 
+  private val splitStringsStateSuite = suite("splitStrings state")(
+    test("does not decrement insideQuoteIndex when outside quotes") {
+      val (state, lines) = CsvParser.splitStrings(List("a,b\n", "c,d\n"), CsvParser.State.initial)
+      val (nearMinState, nearMinLines) = CsvParser.splitStrings(
+        List("a,b\n", "c,d\n"),
+        CsvParser.State(leftover = "", insideQuoteIndex = Int.MinValue, previousCarriageReturn = false),
+      )
+      assertTrue(lines == List("a,b", "c,d")) &&
+      assertTrue(state.insideQuoteIndex == -1) &&
+      assertTrue(nearMinLines == List("a,b", "c,d")) &&
+      assertTrue(nearMinState.insideQuoteIndex == -1)
+    },
+  )
+
   override val spec = suite("CsvParser")(
     parserSuite,
     splitStringsSuite,
+    splitStringsStateSuite,
     parseLineSuite,
     parserIteratorSuite,
   )
