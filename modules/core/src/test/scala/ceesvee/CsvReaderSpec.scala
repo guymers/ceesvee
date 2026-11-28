@@ -20,6 +20,12 @@ object CsvReaderSpec extends ZIOSpecDefault {
 
         assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
       },
+      test("empty input returns sorted missing headers") {
+        val unsortedHeader = CsvHeader.create[Row](::("c", List("a", "b")))
+        val result = CsvReader.decodeWithHeader(Iterator.empty[String], unsortedHeader, options)
+
+        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+      },
       test("only header row") {
         val result = CsvReader.decodeWithHeader(Iterator("a,b,c"), header, options)
 

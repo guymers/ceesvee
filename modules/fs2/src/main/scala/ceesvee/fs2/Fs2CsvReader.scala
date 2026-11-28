@@ -43,7 +43,7 @@ object Fs2CsvReader {
 
         case None =>
           if (decoder.isEmpty) {
-            Pull.raiseError[F](CsvHeader.MissingHeaders(header.headers))
+            Pull.raiseError[F](CsvHeader.MissingHeaders.from(header.headers))
           } else {
             Pull.output(Chunk.empty)
           }

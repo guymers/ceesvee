@@ -61,7 +61,7 @@ object CsvReader {
     val records = parse[IndexedSeq](in, options)
 
     if (!records.hasNext) {
-      Left(CsvHeader.MissingHeaders(header.headers))
+      Left(CsvHeader.MissingHeaders.from(header.headers))
     } else {
       header.create(records.next()).map(decoder => records.map(decoder.decode))
     }

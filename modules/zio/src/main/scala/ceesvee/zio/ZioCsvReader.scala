@@ -64,7 +64,7 @@ object ZioCsvReader {
     }.filter(_ ne null).catchSomeCause {
       case Cause.Die(e: CsvParser.Error.LineTooLong, _) => ZStream.fail(Right(e))
       case Cause.Die(e: CsvHeader.MissingHeaders, _) => ZStream.fail(Right(e))
-    } ++ (if (decoder eq null) ZStream.fail(Right(CsvHeader.MissingHeaders(header.headers))) else ZStream.empty)
+    } ++ (if (decoder eq null) ZStream.fail(Right(CsvHeader.MissingHeaders.from(header.headers))) else ZStream.empty)
   }
 
   /**

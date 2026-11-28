@@ -21,9 +21,9 @@ final class CsvHeader[T] private (
       headerFieldsWithIndex.get(header).toRight(header)
     }
 
-    missing.sorted match {
+    missing match {
       case Nil => Right(CsvHeader.Decoder.create(headers, ordering)(using D))
-      case m @ ::(_, _) => Left(CsvHeader.MissingHeaders(m))
+      case h :: t => Left(CsvHeader.MissingHeaders.from(::(h, t)))
     }
   }
 }
@@ -32,6 +32,15 @@ object CsvHeader {
   final case class MissingHeaders(missing: ::[String])
     extends RuntimeException(s"Missing headers: ${missing.mkString(", ")}")
     with NoStackTrace
+  object MissingHeaders {
+
+    @SuppressWarnings(Array("org.wartremover.warts.IterableOps"))
+    private[ceesvee] def from(missing: ::[String]): MissingHeaders = {
+      val sorted = missing.sorted
+      // `missing` is non-empty, so `sorted` is too
+      MissingHeaders(::(sorted.head, sorted.tail))
+    }
+  }
 
   /**
    * @param raw
