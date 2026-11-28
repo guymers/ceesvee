@@ -38,9 +38,9 @@ jobs:
       - name: Attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
+          # sbt ci-release stages the exact published artifacts to `target/sona-staging` before uploading
           subject-path: |
-            target/out/jvm/*/ceesvee-core/ceesvee-core_3-*.jar
-            target/out/jvm/*/ceesvee-fs2/ceesvee-fs2_3-*.jar
-            target/out/jvm/*/ceesvee-zio/ceesvee-zio_3-*.jar
-            !target/out/jvm/**/*-sources.jar
-            !target/out/jvm/**/*-javadoc.jar
+            target/sona-staging/**/*.jar
+            !target/sona-staging/**/*-sources.jar
+            !target/sona-staging/**/*-javadoc.jar
+            !target/sona-staging/**/*-tests.jar
