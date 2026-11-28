@@ -73,15 +73,16 @@ object Fs2CsvParser {
           }
 
         case Some((chunk, stream)) =>
-          val (newState, lines) = splitStrings(chunk.toArraySeq, state)
-
-          if (
-            newState.pendingLineLength > options.maximumLineLength ||
-            lines.exists(_.length > options.maximumLineLength)
-          ) {
+          if (state.pendingLineLength > options.maximumLineLength) {
             Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
           } else {
-            Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)
+            val (newState, lines) = splitStrings(chunk.toArraySeq, state)
+
+            if (lines.exists(_.length > options.maximumLineLength)) {
+              Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
+            } else {
+              Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)
+            }
           }
       }
 

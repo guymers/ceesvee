@@ -53,6 +53,19 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result1 == result2)
       }
     },
+    test("propagates upstream error before header") {
+      val stream: ZStream[Any, String, String] = ZStream.fail("boom")
+      ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
+        assertTrue(result == Left(Left("boom")))
+      }
+    },
+    test("propagates LineTooLong error") {
+      val stream = ZStream.succeed("a,b,c\ns,1,true")
+      val shortOptions = options.copy(maximumLineLength = 3)
+      ZioCsvReader.decodeWithHeader(stream, Test.header, shortOptions).runCollect.either.map { result =>
+        assertTrue(result == Left(Right(ZioCsvReader.Error.LineTooLong(3))))
+      }
+    },
   )
 
   override val spec = suite("ZioCsvReader")(

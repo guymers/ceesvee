@@ -74,7 +74,7 @@ object CsvParser {
    *
    * The given strings must contain new lines as this method splits on them.
    *
-   * Blank lines and lines starting with '#' are ignored.
+   * Blank lines and comment lines are ignored according to `options`.
    */
   @throws[Error.LineTooLong]("if a line is longer than `maximumLineLength`")
   def parse[C[_]](
