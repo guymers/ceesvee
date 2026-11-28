@@ -179,6 +179,25 @@ object CsvRecordSpec extends ZIOSpecDefault {
         val decoded = CsvRecordDecoder[TestOptionalNestedObject].decode(fields)
         assertTrue(encoded == fields) && assertTrue(decoded == Right(t))
       },
+      test("extra trailing fields do not prevent None") {
+        val fields = Vector("", "", "extra")
+        val decoded = CsvRecordDecoder[Option[TestCustomError]].decode(fields)
+        assertTrue(decoded == Right(None))
+      },
+    ),
+    suite("error toString")(
+      test("formats record and field errors") {
+        val record: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Record("bad record")
+        val invalid: CsvRecordDecoder.Errors.Error =
+          CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error("x", "bad int"))
+        val custom: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Custom("bad field")
+        val missing: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Missing
+
+        assertTrue(record.toString == "bad record") &&
+        assertTrue(invalid.toString == "Failed to decode x because: bad int") &&
+        assertTrue(custom.toString == "bad field") &&
+        assertTrue(missing.toString == "Missing field")
+      },
     ),
     suite("derive")(
       test("optional optional field") {
