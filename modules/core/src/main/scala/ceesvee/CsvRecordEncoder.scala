@@ -2,28 +2,72 @@ package ceesvee
 
 import ceesvee.util.<:!<
 
+import scala.collection.immutable.ArraySeq
+
 trait CsvRecordEncoder[A] { self =>
   def numFields: Int
   def encode(a: A): IndexedSeq[String]
 
+  /**
+   * Encode `a` directly into `out` starting at `offset`.
+   *
+   * The default implementation copies from `encode` and verifies that it
+   * returns `numFields` values. Implementations that would otherwise allocate
+   * intermediate collections should override this.
+   */
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.SeqApply",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
+  private[ceesvee] def encodeInto(a: A, out: Array[String], offset: Int): Unit = {
+    val encoded = encode(a)
+    val len = encoded.length
+    val expected = numFields
+    require(
+      len == expected,
+      s"CsvRecordEncoder.encode returned ${len.toString} fields, expected ${expected.toString} (numFields)",
+    )
+    var i = 0
+    while (i < len) {
+      out.update(offset + i, encoded(i))
+      i += 1
+    }
+  }
+
   final def contramap[B](f: B => A): CsvRecordEncoder[B] = new CsvRecordEncoder[B] {
     override val numFields = self.numFields
     override def encode(b: B) = self.encode(f(b))
+    override private[ceesvee] def encodeInto(b: B, out: Array[String], offset: Int) = {
+      self.encodeInto(f(b), out, offset)
+    }
   }
 
   final def product[B](fb: CsvRecordEncoder[B]): CsvRecordEncoder[(A, B)] = new CsvRecordEncoder[(A, B)] {
-    override val numFields = self.numFields + fb.numFields
-    override def encode(t: (A, B)) = self.encode(t._1) ++ fb.encode(t._2)
+    private val selfNumFields = self.numFields
+    override val numFields = selfNumFields + fb.numFields
+    override def encode(t: (A, B)) = {
+      val out = new Array[String](numFields)
+      encodeInto(t, out, 0)
+      ArraySeq.unsafeWrapArray(out)
+    }
+    override private[ceesvee] def encodeInto(t: (A, B), out: Array[String], offset: Int) = {
+      self.encodeInto(t._1, out, offset)
+      fb.encodeInto(t._2, out, offset + selfNumFields)
+    }
   }
 }
 object CsvRecordEncoder extends CsvRecordEncoder1 {
 
   def apply[T](using E: CsvRecordEncoder[T]): CsvRecordEncoder[T] = E
 
-  private[ceesvee] def createField[T](using E: => CsvFieldEncoder[T]): CsvRecordEncoder[T] = {
+  private[ceesvee] def createField[T](using E: CsvFieldEncoder[T]): CsvRecordEncoder[T] = {
     new CsvRecordEncoder[T] {
       override val numFields = 1
       override def encode(t: T) = IndexedSeq(E.encode(t))
+      override private[ceesvee] def encodeInto(t: T, out: Array[String], offset: Int) = {
+        out.update(offset, E.encode(t))
+      }
     }
   }
 }
@@ -52,6 +96,19 @@ sealed trait CsvRecordEncoder3 extends CsvRecordEncoder4 { self: CsvRecordEncode
     new CsvRecordEncoder[Option[T]] {
       override val numFields = E.numFields
       override def encode(t: Option[T]) = t.fold(empty)(E.encode(_))
+
+      @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+      override private[ceesvee] def encodeInto(t: Option[T], out: Array[String], offset: Int) = {
+        t match {
+          case Some(v) => E.encodeInto(v, out, offset)
+          case None =>
+            var i = 0
+            while (i < numFields) {
+              out.update(offset + i, "")
+              i += 1
+            }
+        }
+      }
     }
   }
 }

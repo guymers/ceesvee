@@ -1,5 +1,6 @@
 package ceesvee
 
+import scala.collection.immutable.ArraySeq
 import scala.compiletime.erasedValue
 import scala.compiletime.summonInline
 import scala.deriving.Mirror
@@ -19,25 +20,50 @@ trait CsvRecordEncoderDerive { self: CsvRecordEncoder.type =>
 }
 
 class CsvRecordEncoderInstance[A](encoders: => List[CsvRecordEncoder[?]]) extends CsvRecordEncoder[A] {
-  private lazy val instances = encoders
+  private lazy val state = {
+    val instances = encoders.toArray
+    val fieldCounts = instances.map(_.numFields)
+    new CsvRecordEncoderInstance.State(instances, fieldCounts, fieldCounts.sum)
+  }
 
-  override lazy val numFields = instances.foldLeft(0)(_ + _.numFields)
+  override def numFields = state.numFields
+
+  override def encode(a: A) = {
+    val s = state
+    val out = new Array[String](s.numFields)
+    encodeIntoState(s, a, out, 0)
+    ArraySeq.unsafeWrapArray(out)
+  }
+
+  override private[ceesvee] def encodeInto(a: A, out: Array[String], offset: Int) = {
+    encodeIntoState(state, a, out, offset)
+  }
+
   @SuppressWarnings(Array(
     "org.wartremover.warts.AsInstanceOf",
-    "org.wartremover.warts.MutableDataStructures",
     "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
   ))
-  override def encode(a: A) = {
-    val builder = IndexedSeq.newBuilder[String]
-    builder.sizeHint(numFields)
+  private def encodeIntoState(s: CsvRecordEncoderInstance.State, a: A, out: Array[String], offset: Int): Unit = {
+    val instances = s.instances
+    val fieldCounts = s.fieldCounts
+    val count = instances.length
+    val product: Product = a.asInstanceOf[Product]
 
     var index = 0
-    instances.foreach { case (encoder: CsvRecordEncoder[a]) =>
-      val v = a.asInstanceOf[Product].productElement(index).asInstanceOf[a]
-      builder.addAll(encoder.encode(v))
-      index = index + 1
+    var currentOffset = offset
+    while (index < count) {
+      val encoder = instances(index).asInstanceOf[CsvRecordEncoder[Any]]
+      encoder.encodeInto(product.productElement(index), out, currentOffset)
+      currentOffset += fieldCounts(index)
+      index += 1
     }
-
-    builder.result()
   }
+}
+private object CsvRecordEncoderInstance {
+  private final class State(
+    val instances: Array[CsvRecordEncoder[?]],
+    val fieldCounts: Array[Int],
+    val numFields: Int,
+  )
 }
