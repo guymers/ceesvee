@@ -1,3 +1,4 @@
+import com.typesafe.tools.mima.core.*
 import xsbti.HashedVirtualFileRef
 
 // format: off
@@ -95,6 +96,15 @@ lazy val core = module("core")
       "org.typelevel" %% "cats-core" % catsVersion % Optional,
       "org.typelevel" %% "cats-laws" % catsVersion % Test,
       "org.typelevel" %% "discipline-munit" % "2.0.0" % Test,
+    ),
+    mimaBinaryIssueFilters ++= Seq(
+      // sealed traits changed from `override val toString` to `override def toString`; no external subclasses can exist
+      ProblemFilters.exclude[DirectMissingMethodProblem](
+        "ceesvee.CsvRecordDecoder#Errors#Error.$init$(ceesvee.CsvRecordDecoder#Errors#Error)Unit",
+      ),
+      ProblemFilters.exclude[DirectMissingMethodProblem](
+        "ceesvee.CsvRecordDecoder#Errors#Field.$init$(ceesvee.CsvRecordDecoder#Errors#Field)Unit",
+      ),
     ),
   )
 

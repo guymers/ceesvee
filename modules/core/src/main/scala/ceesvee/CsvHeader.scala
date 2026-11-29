@@ -159,7 +159,7 @@ object CsvHeader {
             orderingIndices.foreach { case (index, fieldIndex) =>
               val value =
                 if (fieldIndex < fieldsLength) fields(fieldIndex)
-                else "" // fill so the record decoder can run, replaced with Missing below
+                else CsvRecordDecoder.MissingField
               reordered.update(index, value)
             }
 

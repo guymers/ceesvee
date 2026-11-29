@@ -72,9 +72,9 @@ object CsvHeaderSpec extends ZIOSpecDefault {
     suite("record errors")(
       test("are reported against the record not the first column") {
         val recordDecoder = CsvRecordDecoder[Int].emap(i => if (i > 0) Right(i) else Left("must be positive"))
-        val decoder = CsvHeader.create(::("a", Nil))(using recordDecoder).create(List("a")).toOption.get
+        val header = CsvHeader.create(::("a", Nil))(using recordDecoder).create(List("a")).toOption.get
 
-        val result = decoder.decode(Vector("-1"))
+        val result = header.decode(Vector("-1"))
         assertTrue(result == Left(CsvHeader.Errors(
           Map("a" -> "-1"),
           SortedMap.empty,
@@ -124,6 +124,30 @@ object CsvHeaderSpec extends ZIOSpecDefault {
             "c" -> CsvRecordDecoder.Errors.Field.Missing,
           ),
           Nil,
+        )))
+      } ::
+      test("reordered short row does not run emap on missing field") {
+        val emapDecoder = Test.decoder.emap { t =>
+          if (t.a.isEmpty) Left("a cannot be empty")
+          else Right(t)
+        }
+        val header = CsvHeader.create(::("a", List("b", "c")))(using emapDecoder)
+          .create(List("b", "c", "a"))
+          .toOption
+          .get
+
+        val shortRow = Vector("1", "true")
+        val emptyFieldRow = Vector("1", "true", "")
+
+        assertTrue(header.decode(shortRow) == Left(CsvHeader.Errors(
+          Map("b" -> "1", "c" -> "true"),
+          SortedMap("a" -> CsvRecordDecoder.Errors.Field.Missing),
+          Nil,
+        ))) &&
+        assertTrue(header.decode(emptyFieldRow) == Left(CsvHeader.Errors(
+          Map("a" -> "", "b" -> "1", "c" -> "true"),
+          SortedMap.empty,
+          List(CsvRecordDecoder.Errors.Record("a cannot be empty")),
         )))
       } :: Nil
     }*),

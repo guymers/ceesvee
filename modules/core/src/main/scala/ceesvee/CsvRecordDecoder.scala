@@ -122,19 +122,14 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
   }
   object Errors {
 
-    sealed trait Error {
-      override val toString: String = this match {
-        case r: Record => r.toString
-        case f: Field => f.toString
-      }
-    }
+    sealed trait Error
 
     final case class Record(error: String) extends Error {
-      override val toString: String = error
+      override def toString = error
     }
 
     sealed trait Field extends Error {
-      override val toString: String = this match {
+      override def toString = this match {
         case Field.Invalid(error) => error.getMessage
         case Field.Custom(error) => error
         case Field.Missing => "Missing field"
@@ -149,6 +144,9 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
 
   def apply[T](using D: CsvRecordDecoder[T]): CsvRecordDecoder[T] = D
 
+  // Distinct empty String instance used internally to mark missing columns in reordered rows.
+  private[ceesvee] val MissingField: String = new String("")
+
   private[ceesvee] def createField[T](using D: => CsvFieldDecoder[T]): CsvRecordDecoder[T] = {
     new CsvRecordDecoder[T] {
       override val numFields = 1
@@ -157,8 +155,9 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
 
       @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
       override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-        if (offset >= fields.length) Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-        else {
+        if (offset >= fields.length || (fields(offset) eq MissingField)) {
+          Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+        } else {
           D.decode(fields(offset)).left.map { err =>
             Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
           }
@@ -175,9 +174,11 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
 
       @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
       override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-        if (offset >= fields.length) Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-        else if (isNone(fields(offset))) Right(None)
-        else {
+        if (offset >= fields.length || (fields(offset) eq MissingField)) {
+          Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+        } else if (isNone(fields(offset))) {
+          Right(None)
+        } else {
           D.decode(fields(offset)).map(Some(_)).left.map { err =>
             Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
           }
@@ -220,24 +221,29 @@ sealed trait CsvRecordDecoder3 extends CsvRecordDecoder4 { self: CsvRecordDecode
   given optional[T](using D: CsvRecordDecoder[T], ev: T <:!< Option[?]): CsvRecordDecoder[Option[T]] = {
     new CsvRecordDecoder[Option[T]] {
       override val numFields = D.numFields
+
+      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+
       @SuppressWarnings(Array(
         "org.wartremover.warts.SeqApply",
         "org.wartremover.warts.Var",
         "org.wartremover.warts.While",
       ))
-      override def decode(fields: IndexedSeq[String]) = {
-        var i = 0
-        var allNone = fields.lengthIs >= numFields
+      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+        val end = offset + numFields
+        var i = offset
+        var allNone = fields.lengthIs >= end
 
-        while (i < fields.length && allNone) {
-          if (CsvRecordDecoder.isNone(fields(i))) {
+        while (i < end && allNone) {
+          val field = fields(i)
+          if ((field ne CsvRecordDecoder.MissingField) && CsvRecordDecoder.isNone(field)) {
             i += 1
           } else {
             allNone = false
           }
         }
 
-        if (allNone) Right(None) else D.decode(fields).map(Some(_))
+        if (allNone) Right(None) else D.decodeAt(fields, offset, numFields).map(Some(_))
       }
     }
   }
