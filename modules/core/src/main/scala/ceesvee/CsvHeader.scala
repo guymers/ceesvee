@@ -150,6 +150,7 @@ object CsvHeader {
       } else {
         // number of row fields needed to cover every expected header
         val requiredFieldsCount = ordering.maxOption.getOrElse(0) + 1
+        val orderingArray = ordering.toArray
 
         new Decoder[T] {
           @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
@@ -160,39 +161,47 @@ object CsvHeader {
               if (fieldIndex < fieldsLength) Some((header, fields(fieldIndex))) else None
             }.toMap
           }
-          @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
+          @SuppressWarnings(Array(
+            "org.wartremover.warts.MutableDataStructures",
+            "org.wartremover.warts.SeqApply",
+            "org.wartremover.warts.Var",
+            "org.wartremover.warts.While",
+          ))
           override def decode(fields: IndexedSeq[String]) = {
             val fieldsLength = fields.length
-
             val reordered = Array.ofDim[String](length)
-            orderingIndices.foreach { case (index, fieldIndex) =>
-              val value =
-                if (fieldIndex < fieldsLength) fields(fieldIndex)
-                else CsvRecordDecoder.MissingField
-              reordered.update(index, value)
-            }
 
-            // expected indexes whose column is not present in a row that is too short
-            val missing =
-              if (fieldsLength >= requiredFieldsCount) {
-                SortedMap.empty[Int, CsvRecordDecoder.Errors.Field]
-              } else {
-                SortedMap.from[Int, CsvRecordDecoder.Errors.Field](orderingIndices.collect {
-                  case (index, fieldIndex) if fieldIndex >= fieldsLength =>
-                    index -> CsvRecordDecoder.Errors.Field.Missing
-                })
+            if (fieldsLength >= requiredFieldsCount) {
+              var i = 0
+              while (i < length) {
+                reordered.update(i, fields(orderingArray(i)))
+                i += 1
               }
 
-            D.decode(ArraySeq.unsafeWrapArray(reordered)) match {
-              case Right(value) =>
-                if (missing.isEmpty) {
-                  Right(value)
+              D.decode(ArraySeq.unsafeWrapArray(reordered))
+                .left.map(convertError(_, withHeaders(fields)))
+            } else {
+              val missingBuilder = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
+              var i = 0
+              while (i < length) {
+                val fieldIndex = orderingArray(i)
+                if (fieldIndex < fieldsLength) {
+                  reordered.update(i, fields(fieldIndex))
                 } else {
-                  Left(convertError(CsvRecordDecoder.Errors(fields, missing, Nil), withHeaders(fields)))
+                  reordered.update(i, CsvRecordDecoder.MissingField)
+                  val _ = missingBuilder.addOne((i, CsvRecordDecoder.Errors.Field.Missing))
                 }
-              case Left(error) =>
-                val errors = SortedMap.from(error.errors ++ missing)
-                Left(convertError(error.copy(errors = errors), withHeaders(fields)))
+                i += 1
+              }
+              val missing = missingBuilder.result()
+
+              D.decode(ArraySeq.unsafeWrapArray(reordered)) match {
+                case Right(_) =>
+                  Left(convertError(CsvRecordDecoder.Errors(fields, missing, Nil), withHeaders(fields)))
+                case Left(error) =>
+                  val errors = SortedMap.from(error.errors ++ missing)
+                  Left(convertError(error.copy(errors = errors), withHeaders(fields)))
+              }
             }
           }
         }

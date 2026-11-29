@@ -303,38 +303,85 @@ object CsvParser {
       case Options.Delimiter.Comma => ','
       case Options.Delimiter.Tab => '\t'
     }
+    val trim = options.trim
+    val len = line.length
     var sliceStart = 0
     var i = 0
     var insideQuote = false
+    var quoteCount = 0
 
-    while (i < line.length) {
+    while (i < len) {
       val char = line.charAt(i)
       if (char == delimiter && !insideQuote) {
-        fields.addOne(trimStringAndUnescape(options, line.substring(sliceStart, i)))
+        fields.addOne(extractField(line, sliceStart, i, quoteCount, trim))
         i += 1
         sliceStart = i
+        quoteCount = 0
       } else if (char == '"') {
         insideQuote = !insideQuote
+        quoteCount += 1
         i += 1
       } else {
         i += 1
       }
     }
 
-    fields.addOne(trimStringAndUnescape(options, line.substring(sliceStart, i)))
+    fields.addOne(extractField(line, sliceStart, i, quoteCount, trim))
 
     fields.result()
   }
 
-  private[ceesvee] def trimStringAndUnescape(options: Options, str: String) = {
-    // always ignore whitespace around a quoted cell
-    val trimmed = Options.Trim.True.strip(str)
-
-    if (trimmed.length >= 2 && trimmed.charAt(0) == '"' && trimmed.charAt(trimmed.length - 1) == '"') {
-      // only a quoted field has doubled quotes that need unescaping
-      trimmed.substring(1, trimmed.length - 1).replace("\"\"", "\"")
+  // quoteCount < 0 means the number of quotes in the slice is unknown
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private def extractField(
+    line: String,
+    start: Int,
+    end: Int,
+    quoteCount: Int,
+    trim: Options.Trim,
+  ): String = {
+    if (quoteCount == 0) {
+      var s = start
+      var e = end
+      if (trim == Options.Trim.True || trim == Options.Trim.Start) {
+        while (s < e && Character.isWhitespace(line.charAt(s))) s += 1
+      }
+      if (trim == Options.Trim.True || trim == Options.Trim.End) {
+        while (e > s && Character.isWhitespace(line.charAt(e - 1))) e -= 1
+      }
+      if (s == e) "" else line.substring(s, e)
     } else {
-      options.trim.strip(str)
+      // always ignore whitespace around a quoted cell
+      var ts = start
+      var te = end
+      while (ts < te && Character.isWhitespace(line.charAt(ts))) ts += 1
+      while (te > ts && Character.isWhitespace(line.charAt(te - 1))) te -= 1
+
+      if (te - ts >= 2 && line.charAt(ts) == '"' && line.charAt(te - 1) == '"') {
+        val innerStart = ts + 1
+        val innerEnd = te - 1
+        if (innerStart == innerEnd) {
+          ""
+        } else if (quoteCount == 2) {
+          line.substring(innerStart, innerEnd)
+        } else {
+          // only a quoted field has doubled quotes that need unescaping
+          line.substring(innerStart, innerEnd).replace("\"\"", "\"")
+        }
+      } else if (ts == te) {
+        if (trim == Options.Trim.False) line.substring(start, end) else ""
+      } else {
+        trim match {
+          case Options.Trim.True => line.substring(ts, te)
+          case Options.Trim.False => line.substring(start, end)
+          case Options.Trim.Start => line.substring(ts, end)
+          case Options.Trim.End => line.substring(start, te)
+        }
+      }
     }
+  }
+
+  private[ceesvee] def trimStringAndUnescape(options: Options, str: String): String = {
+    extractField(str, 0, str.length, quoteCount = -1, options.trim)
   }
 }

@@ -258,8 +258,34 @@ object CsvParserVector {
     builder.result()
   }
 
-  private def handleField(bytes: Array[Byte], from: Int, until: Int, options: Options) = {
-    CsvParser.trimStringAndUnescape(options, new String(bytes, from, until - from, Utf8))
+  private def handleField(bytes: Array[Byte], from: Int, until: Int, options: Options): String = {
+    if (from >= until) {
+      ""
+    } else {
+      var ts = from
+      var te = until
+      while (ts < te && bytes(ts) >= 0 && Character.isWhitespace(bytes(ts).toInt)) ts += 1
+      while (te > ts && bytes(te - 1) >= 0 && Character.isWhitespace(bytes(te - 1).toInt)) te -= 1
+
+      if (ts < te && (bytes(ts) < 0 || bytes(te - 1) < 0)) {
+        CsvParser.trimStringAndUnescape(options, new String(bytes, from, until - from, Utf8))
+      } else if (te - ts >= 2 && bytes(ts) == Quote && bytes(te - 1) == Quote) {
+        val innerStart = ts + 1
+        val innerEnd = te - 1
+        if (innerStart == innerEnd) {
+          ""
+        } else {
+          new String(bytes, innerStart, innerEnd - innerStart, Utf8).replace("\"\"", "\"")
+        }
+      } else if (ts == te) {
+        if (options.trim == Options.Trim.False) new String(bytes, from, until - from, Utf8) else ""
+      } else {
+        val trim = options.trim
+        val s = if (trim == Options.Trim.True || trim == Options.Trim.Start) ts else from
+        val e = if (trim == Options.Trim.True || trim == Options.Trim.End) te else until
+        new String(bytes, s, e - s, Utf8)
+      }
+    }
   }
 
   private def setAllBitsBetweenQuotes(quotes: Long, startsInsideQuote: Boolean) = {

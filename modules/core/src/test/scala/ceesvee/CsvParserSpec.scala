@@ -600,7 +600,89 @@ trait CsvParserLineSuite { self: ZIOSpecDefault =>
         test("end") {
           val opts = Options.Defaults.copy(trim = Options.Trim.End)
           assertTrue(parseLine(line, opts) == List("abc", " def", "ghi", " jkl", " mno ", ""))
-        } :: Nil
+        } ::
+        suite("unicode whitespace and non-ASCII boundaries")({
+          // \u2003 (em space) and \u3000 (ideographic space) are Unicode whitespace; \u00A0 (NBSP) is not
+          val unicodeLine =
+            "\u2003abc\u3000, \u2003\"quoted\"\"val\"\u3000 ,\u2003\"\"\u3000, \u2003 ,café, café , £100 ,\u00A0nbsp\u00A0,\"café\""
+
+          test("true") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.True)
+            assertTrue(parseLine(unicodeLine, opts) == List(
+              "abc",
+              "quoted\"val",
+              "",
+              "",
+              "café",
+              "café",
+              "£100",
+              "\u00A0nbsp\u00A0",
+              "café",
+            ))
+          } ::
+          test("false") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.False)
+            assertTrue(parseLine(unicodeLine, opts) == List(
+              "\u2003abc\u3000",
+              "quoted\"val",
+              "",
+              " \u2003 ",
+              "café",
+              " café ",
+              " £100 ",
+              "\u00A0nbsp\u00A0",
+              "café",
+            ))
+          } ::
+          test("start") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.Start)
+            assertTrue(parseLine(unicodeLine, opts) == List(
+              "abc\u3000",
+              "quoted\"val",
+              "",
+              "",
+              "café",
+              "café ",
+              "£100 ",
+              "\u00A0nbsp\u00A0",
+              "café",
+            ))
+          } ::
+          test("end") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.End)
+            assertTrue(parseLine(unicodeLine, opts) == List(
+              "\u2003abc",
+              "quoted\"val",
+              "",
+              "",
+              "café",
+              " café",
+              " £100",
+              "\u00A0nbsp\u00A0",
+              "café",
+            ))
+          } :: Nil
+        }) ::
+        suite("malformed quoted fields")({
+          val malformedLine = " \"a\"x , \"a\"\"b\"x , \u2003\"a\"x\u3000 , \" "
+
+          test("true") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.True)
+            assertTrue(parseLine(malformedLine, opts) == List("\"a\"x", "\"a\"\"b\"x", "\"a\"x", "\""))
+          } ::
+          test("false") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.False)
+            assertTrue(parseLine(malformedLine, opts) == List(" \"a\"x ", " \"a\"\"b\"x ", " \u2003\"a\"x\u3000 ", " \" "))
+          } ::
+          test("start") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.Start)
+            assertTrue(parseLine(malformedLine, opts) == List("\"a\"x ", "\"a\"\"b\"x ", "\"a\"x\u3000 ", "\" "))
+          } ::
+          test("end") {
+            val opts = Options.Defaults.copy(trim = Options.Trim.End)
+            assertTrue(parseLine(malformedLine, opts) == List(" \"a\"x", " \"a\"\"b\"x", " \u2003\"a\"x", " \""))
+          } :: Nil
+        }) :: Nil
       }),
       test("complex") {
         val line = "abc, def ,,\" g,\"\"h\"\",\ti\" , "
