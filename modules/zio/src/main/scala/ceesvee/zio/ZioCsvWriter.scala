@@ -3,9 +3,10 @@ package ceesvee.zio
 import _root_.zio.Trace as ZIOTrace
 import _root_.zio.stream.ZStream
 import ceesvee.CsvRecordEncoder
+import ceesvee.CsvWriter
 
 object ZioCsvWriter {
-  import ceesvee.CsvWriter.fieldsToLine
+  import CsvWriter.fieldsToLine
 
   /**
    * Encode rows into CSV lines prepending the given header.
@@ -23,6 +24,6 @@ object ZioCsvWriter {
   def encode[R, E, A](
     rows: ZStream[R, E, A],
   )(using encoder: CsvRecordEncoder[A], trace: ZIOTrace): ZStream[R, E, String] = {
-    rows.map(encoder.encode(_)).map(fieldsToLine(_))
+    rows.map(CsvWriter.encodeRow(_, encoder))
   }
 }
