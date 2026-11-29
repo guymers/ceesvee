@@ -19,6 +19,12 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
       }
     },
+    test("empty input returns sorted missing headers") {
+      val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))
+      decode(Stream.empty[Task], unsortedHeader).either.map { result =>
+        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+      }
+    },
     test("only header row") {
       decode(Stream.emit("a,b,c").covary[Task], Test.header).map { result =>
         assertTrue(result == Nil)

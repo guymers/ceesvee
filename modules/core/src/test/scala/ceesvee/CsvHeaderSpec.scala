@@ -17,6 +17,15 @@ object CsvHeaderSpec extends ZIOSpecDefault {
       val result = header.create(List("b"))
       assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("c")))))
     },
+    test("missing headers are sorted regardless of declaration order") {
+      val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))(using Test.decoder)
+      val fromCreate = unsortedHeader.create(Nil)
+      val fromHeaders = CsvHeader.MissingHeaders.from(::("c", List("a", "b")))
+
+      assertTrue(fromCreate == Left(CsvHeader.MissingHeaders(::("a", List("b", "c"))))) &&
+      assertTrue(fromHeaders == CsvHeader.MissingHeaders(::("a", List("b", "c")))) &&
+      assertTrue(fromHeaders.getMessage == "Missing headers: a, b, c")
+    },
     suite("duplicate columns")(
       test("the first column wins") {
         val decoder = header.create(List("a", "a", "b", "c")).toOption.get
