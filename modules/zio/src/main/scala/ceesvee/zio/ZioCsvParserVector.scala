@@ -65,16 +65,16 @@ object ZioCsvParserVector {
 
         case Some(bytes) =>
           stateRef.get.flatMap { s =>
-            failWhenLineTooLong(s.leftover, options)
+            failWhenLineTooLong(s.pendingLineLength, options)
           } *> stateRef.modify(splitBytes[Chunk](bytes.toArray, _).swap)
 
       }).tap { bytes =>
-        ZIO.foreachDiscard(bytes)(failWhenLineTooLong(_, options))
+        ZIO.foreachDiscard(bytes)(line => failWhenLineTooLong(line.length, options))
       }
     }
   }
 
-  private def failWhenLineTooLong(bytes: Array[Byte], options: CsvParser.Options) =
+  private def failWhenLineTooLong(length: Int, options: CsvParser.Options) =
     ZIO.fail(Error.LineTooLong(options.maximumLineLength))
-      .when(bytes.length > options.maximumLineLength)
+      .when(length > options.maximumLineLength)
 }

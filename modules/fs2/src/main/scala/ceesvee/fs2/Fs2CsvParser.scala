@@ -64,13 +64,21 @@ object Fs2CsvParser {
         case None if first => Pull.done // fs2.text.lines does this so I assume it is important
 
         case None =>
-          if (state.leftover.isEmpty) Pull.output(Chunk.empty)
-          else Pull.output1(state.leftover)
+          if (state.leftover.length > options.maximumLineLength) {
+            Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
+          } else if (state.leftover.isEmpty) {
+            Pull.output(Chunk.empty)
+          } else {
+            Pull.output1(state.leftover)
+          }
 
         case Some((chunk, stream)) =>
           val (newState, lines) = splitStrings(chunk.toArraySeq, state)
 
-          if (newState.leftover.length > options.maximumLineLength || lines.exists(_.length > options.maximumLineLength)) {
+          if (
+            newState.pendingLineLength > options.maximumLineLength ||
+            lines.exists(_.length > options.maximumLineLength)
+          ) {
             Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
           } else {
             Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)

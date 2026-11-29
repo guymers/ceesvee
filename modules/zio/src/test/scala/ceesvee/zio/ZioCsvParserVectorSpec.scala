@@ -19,4 +19,14 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
       .map(_.toList)
       .runCollect
   }
+
+  override protected def parseChunks(chunks: Iterable[String], options: CsvParser.Options) = {
+    val input = chunks.foldLeft(ZStream.empty: ZStream[Any, Nothing, Byte]) { (stream, chunk) =>
+      stream ++ ZStream.fromChunk(zio.Chunk.fromArray(chunk.getBytes(StandardCharsets.UTF_8)))
+    }
+    input
+      .via(ZioCsvParserVector.parse(options))
+      .map(_.toList)
+      .runCollect
+  }
 }
