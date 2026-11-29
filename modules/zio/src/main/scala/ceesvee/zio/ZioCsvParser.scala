@@ -48,6 +48,8 @@ object ZioCsvParser {
   def splitLines(
     options: CsvParser.Options,
   )(using ZIOTrace): ZPipeline[Any, CsvParser.Error, String, String] = ZPipeline.fromPush {
+    val maxLineLength = options.maximumLineLength
+
     Ref.make(State.initial).map { stateRef => (chunk: Option[Chunk[String]]) =>
       (chunk match {
         case None =>
@@ -57,16 +59,20 @@ object ZioCsvParser {
 
         case Some(strings) =>
           stateRef.get.flatMap { state =>
-            failWhenLineTooLong(state.pendingLineLength, options)
-          } *> stateRef.modify(splitStrings(strings, _).swap)
+            if (state.pendingLineLength > maxLineLength) {
+              ZIO.fail(Error.LineTooLong(maxLineLength))
+            } else {
+              stateRef.modify(splitStrings(strings, _).swap)
+            }
+          }
 
-      }).tap { lines =>
-        ZIO.foreachDiscard(lines)(line => failWhenLineTooLong(line.length, options))
+      }).flatMap { lines =>
+        if (lines.exists(_.length > maxLineLength)) {
+          ZIO.fail(Error.LineTooLong(maxLineLength))
+        } else {
+          ZIO.succeed(lines)
+        }
       }
     }
   }
-
-  private def failWhenLineTooLong(length: Int, options: CsvParser.Options) =
-    ZIO.fail(Error.LineTooLong(options.maximumLineLength))
-      .when(length > options.maximumLineLength)
 }

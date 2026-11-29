@@ -5,8 +5,8 @@
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1
 Benchmark                      Mode  Cnt    Score   Error  Units
-ParserBenchmark.ceesvee        avgt   10  106.684 ± 0.203  us/op
-ParserBenchmark.ceesveeVector  avgt   10   76.238 ± 0.180  us/op
+ParserBenchmark.ceesvee        avgt   10  101.395 ± 0.204  us/op
+ParserBenchmark.ceesveeVector  avgt   10   71.564 ± 0.234  us/op
 ParserBenchmark.scalaCsv       avgt   10  804.633 ± 2.043  us/op
 ParserBenchmark.univocity      avgt   10  201.648 ± 0.475  us/op
 ```
@@ -15,8 +15,8 @@ ParserBenchmark.univocity      avgt   10  201.648 ± 0.475  us/op
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1+2-jvmci-25.6-b29
 Benchmark                      Mode  Cnt    Score   Error  Units
-ParserBenchmark.ceesvee        avgt   10  114.247 ± 0.195  us/op
-ParserBenchmark.ceesveeVector  avgt   10  595.040 ± 3.787  us/op
+ParserBenchmark.ceesvee        avgt   10   95.476 ± 0.339  us/op
+ParserBenchmark.ceesveeVector  avgt   10  502.357 ± 3.020  us/op
 ParserBenchmark.scalaCsv       avgt   10  690.650 ± 1.468  us/op
 ParserBenchmark.univocity      avgt   10  198.360 ± 0.467  us/op
 ```
