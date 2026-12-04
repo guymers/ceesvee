@@ -2,9 +2,10 @@ package ceesvee.fs2
 
 import _root_.fs2.Stream
 import ceesvee.CsvRecordEncoder
+import ceesvee.CsvWriter
 
 object Fs2CsvWriter {
-  import ceesvee.CsvWriter.fieldsToLine
+  import CsvWriter.fieldsToLine
 
   /**
    * Encode rows into CSV lines prepending the given header.
@@ -22,6 +23,6 @@ object Fs2CsvWriter {
   def encode[F[_], A](
     rows: Stream[F, A],
   )(using E: CsvRecordEncoder[A]): Stream[F, String] = {
-    rows.map(E.encode(_)).map(fieldsToLine(_))
+    rows.map(CsvWriter.encodeRow(_, E))
   }
 }
