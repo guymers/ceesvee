@@ -30,10 +30,13 @@ jobs:
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
 
       - name: Lint
-        run: sbt --client scalafmtCheckAll
+        run: sbt scalafmtCheckAll
 
       - name: Compile
-        run: sbt --client Test/compile
+        run: sbt Test/compile
 
       - name: Test
-        run: sbt --client test
+        run: sbt test
+
+      - name: MiMa
+        run: sbt mimaReportBinaryIssues
