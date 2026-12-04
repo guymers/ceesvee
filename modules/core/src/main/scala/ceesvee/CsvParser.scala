@@ -96,9 +96,29 @@ object CsvParser {
     options.skipBlankRows || options.commentPrefix.exists(_.nonEmpty)
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   def ignoreLine(line: String, options: Options): Boolean = {
-    val l = options.trim.strip(line)
-    ignoreTrimmedLine(l, options)
+    val trim = options.trim
+    val len = line.length
+    var s = 0
+    if (trim == Options.Trim.True || trim == Options.Trim.Start) {
+      while (s < len && Character.isWhitespace(line.charAt(s))) s += 1
+    }
+    var e = len
+    if (trim == Options.Trim.True || trim == Options.Trim.End) {
+      while (e > s && Character.isWhitespace(line.charAt(e - 1))) e -= 1
+    }
+
+    if (options.skipBlankRows && s == e) {
+      true
+    } else {
+      options.commentPrefix match {
+        case Some(prefix) if prefix.nonEmpty =>
+          e - s >= prefix.length && line.startsWith(prefix, s)
+        case _ =>
+          false
+      }
+    }
   }
 
   private[ceesvee] def ignoreTrimmedLine(line: String, options: Options): Boolean = {
@@ -269,79 +289,76 @@ object CsvParser {
     state: State,
     out: mutable.Growable[String],
   ): State = {
-    if (string.isEmpty) {
+    val len = string.length
+    if (len == 0) {
       state
     } else {
       val leftover = state.leftover
-      val concat = leftover.concat(string)
-      var insideQuoteIndex = state.insideQuoteIndex
-      var insideQuote = false
-      var i =
-        if (insideQuoteIndex >= 0) insideQuoteIndex
-        else if (state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
-        else leftover.length
+      var hasLeftover = leftover.nonEmpty
+      var insideQuote = state.insideQuoteIndex >= 0
+      var prevCr = state.previousCarriageReturn && !insideQuote && hasLeftover
       var sliceStart = 0
+      var i = 0
 
-      while (i < concat.length) {
-        (concat.charAt(i): @switch) match {
+      while (i < len) {
+        (string.charAt(i): @switch) match {
 
           case '"' =>
-            if (insideQuote) {
-              if ((i + 1) == concat.length) { // last char
-                i += 1 // not enough information
-              } else {
-                if (concat.charAt(i + 1) == '"') { // escaped quote
-                  i += 2
-                } else {
-                  insideQuote = false
-                  insideQuoteIndex = -1
-                  i += 1
-                }
-              }
-            } else {
-              insideQuote = true
-              insideQuoteIndex = i
-              i += 1
-            }
+            insideQuote = !insideQuote
+            prevCr = false
+            i += 1
 
           case '\n' =>
             if (insideQuote) {
+              prevCr = false
               i += 1
             } else {
-              val _ = out.addOne(concat.substring(sliceStart, i))
+              val line =
+                if (hasLeftover) {
+                  hasLeftover = false
+                  if (prevCr && i == 0) {
+                    leftover.substring(0, leftover.length - 1)
+                  } else {
+                    val end = if (prevCr) i - 1 else i
+                    if (end == sliceStart) leftover
+                    else leftover.concat(string.substring(sliceStart, end))
+                  }
+                } else {
+                  val end = if (prevCr) i - 1 else i
+                  string.substring(sliceStart, end)
+                }
+              val _ = out.addOne(line)
+              prevCr = false
               i += 1
               sliceStart = i
             }
 
           case '\r' =>
-            if (insideQuote) {
-              i += 1
-            } else {
-              if ((i + 1) == concat.length) { // last char
-                i += 1 // previousCarriageReturn set later
-              } else {
-                if (concat.charAt(i + 1) == '\n') {
-                  val _ = out.addOne(concat.substring(sliceStart, i))
-                  i += 2
-                  sliceStart = i
-                } else {
-                  i += 1
-                }
-              }
-            }
+            prevCr = !insideQuote
+            i += 1
 
           case _ =>
+            prevCr = false
             i += 1
         }
       }
 
-      val nextInsideQuoteIndex = if (insideQuote) insideQuoteIndex - sliceStart else -1
-      val nextPreviousCarriageReturn = concat.charAt(i - 1) == '\r'
-      val nextLeftover = concat.substring(sliceStart, concat.length)
+      val nextLeftover =
+        if (hasLeftover) {
+          leftover.concat(string)
+        } else if (sliceStart == 0) {
+          string
+        } else if (sliceStart == len) {
+          ""
+        } else {
+          string.substring(sliceStart, len)
+        }
+
+      val nextInsideQuoteIndex = if (insideQuote) 0 else -1
       State(
         nextLeftover,
         insideQuoteIndex = nextInsideQuoteIndex,
-        previousCarriageReturn = nextPreviousCarriageReturn,
+        previousCarriageReturn = prevCr,
       )
     }
   }
