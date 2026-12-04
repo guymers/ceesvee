@@ -23,46 +23,87 @@ class CsvRecordDecoderInstance[A](
   m: Mirror.ProductOf[A],
   decoders: => List[CsvRecordDecoder[?]],
 ) extends CsvRecordDecoder[A] {
-  private lazy val instances = decoders
-  private lazy val instancesLength = instances.length
+  private lazy val state = {
+    val instances = decoders.toArray
+    val fieldCounts = instances.map(_.numFields)
+    new CsvRecordDecoderInstance.State(instances, fieldCounts, fieldCounts.sum)
+  }
 
-  override lazy val numFields = instances.foldLeft(0)(_ + _.numFields)
+  override def numFields = state.numFields
 
   override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
 
   @SuppressWarnings(Array(
-    "org.wartremover.warts.MutableDataStructures",
     "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
   ))
   override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-    val errs = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
-    val records = List.newBuilder[CsvRecordDecoder.Errors.Record]
-    val values = Array.ofDim[Any](instancesLength)
+    val s = state
+    val instances = s.instances
+    val fieldCounts = s.fieldCounts
+    val count = instances.length
+    val values = Array.ofDim[Any](count)
+
+    var errors: Option[CsvRecordDecoderInstance.ErrorsBuilder] = None
 
     var index = 0
     var localOffset = 0
     var absoluteOffset = offset
 
-    instances.foreach { decoder =>
-      val num = decoder.numFields
-      decoder.decodeAt(fields, absoluteOffset, num) match {
+    while (index < count) {
+      val num = fieldCounts(index)
+      instances(index).decodeAt(fields, absoluteOffset, num) match {
         case Left(error) =>
-          // Field indices are relative to the nested decoder, so shift them by this field's offset.
-          error.errors.foreachEntry { case (k, v) => errs.addOne((k + localOffset, v)) }
-          records.addAll(error.records)
-        case Right(v) => values.update(index, v)
+          val acc = errors match {
+            case Some(a) => a
+            case None =>
+              val a = new CsvRecordDecoderInstance.ErrorsBuilder
+              errors = Some(a)
+              a
+          }
+          acc.add(error, localOffset)
+        case Right(v) =>
+          values.update(index, v)
       }
-      index = index + 1
-      localOffset = localOffset + num
-      absoluteOffset = absoluteOffset + num
+      index += 1
+      localOffset += num
+      absoluteOffset += num
     }
 
-    val errs_ = errs.result()
-    val records_ = records.result()
-    if (errs_.nonEmpty || records_.nonEmpty) {
-      Left(CsvRecordDecoder.Errors(fields, errs_, records_))
-    } else {
-      Right(m.fromProduct(Tuple.fromArray(values)))
+    errors match {
+      case Some(acc) => Left(acc.result(fields))
+      case None => Right(m.fromProduct(new CsvRecordDecoderInstance.ArrayProduct(values)))
     }
+  }
+}
+private object CsvRecordDecoderInstance {
+  private final class State(
+    val instances: Array[CsvRecordDecoder[?]],
+    val fieldCounts: Array[Int],
+    val numFields: Int,
+  )
+
+  @SuppressWarnings(Array("org.wartremover.warts.MutableDataStructures"))
+  private final class ErrorsBuilder {
+    private val fieldErrors = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
+    private val recordErrors = List.newBuilder[CsvRecordDecoder.Errors.Record]
+
+    def add(error: CsvRecordDecoder.Errors, localOffset: Int): Unit = {
+      // Field indices are relative to the nested decoder, so shift them by this field's offset.
+      error.errors.foreachEntry { case (k, v) =>
+        val _ = fieldErrors.addOne((k + localOffset, v))
+      }
+      val _ = recordErrors.addAll(error.records)
+    }
+
+    def result(fields: IndexedSeq[String]): CsvRecordDecoder.Errors = {
+      CsvRecordDecoder.Errors(fields, fieldErrors.result(), recordErrors.result())
+    }
+  }
+
+  private final class ArrayProduct(elems: Array[Any]) extends Product {
+    override def productArity = elems.length
+    override def productElement(n: Int) = elems(n)
+    override def canEqual(that: Any) = true
   }
 }

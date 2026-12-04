@@ -7,6 +7,7 @@ import zio.test.assertCompletes
 import zio.test.assertTrue
 
 import scala.collection.immutable.SortedMap
+import scala.util.Try
 
 object CsvRecordSpec extends ZIOSpecDefault {
 
@@ -197,6 +198,51 @@ object CsvRecordSpec extends ZIOSpecDefault {
         assertTrue(invalid.toString == "Failed to decode x because: bad int") &&
         assertTrue(custom.toString == "bad field") &&
         assertTrue(missing.toString == "Missing field")
+      },
+    ),
+    suite("custom encoder")(
+      test("composed in derived and product encoders") {
+        val custom = new CsvRecordEncoder[(String, Int)] {
+          override val numFields = 2
+          override def encode(a: (String, Int)) = Vector(a._1, a._2.toString)
+        }
+        given CsvRecordEncoder[(String, Int)] = custom
+
+        case class Wrapper(prefix: String, pair: (String, Int), suffix: Option[(String, Int)]) derives CsvRecordEncoder
+
+        val derived = CsvRecordEncoder[Wrapper].encode(Wrapper("start", ("mid", 1), Some(("end", 2))))
+        val derivedNone = CsvRecordEncoder[Wrapper].encode(Wrapper("start", ("mid", 1), None))
+        val tupled = (CsvRecordEncoder[String], custom, CsvRecordEncoder[Int]).tupled.encode(("a", ("b", 2), 3))
+
+        assertTrue(derived == Vector("start", "mid", "1", "end", "2")) &&
+        assertTrue(derivedNone == Vector("start", "mid", "1", "", "")) &&
+        assertTrue(tupled == Vector("a", "b", "2", "3"))
+      },
+      test("rejects custom encoder returning fewer fields than numFields") {
+        val tooShort = new CsvRecordEncoder[String] {
+          override val numFields = 2
+          override def encode(a: String) = Vector(a)
+        }
+        val composed = (tooShort, CsvRecordEncoder[Int]).tupled
+        val result = Try(composed.encode(("a", 1)))
+
+        assertTrue(result.failed.toOption.exists {
+          case e: IllegalArgumentException => e.getMessage.contains("returned 1 fields, expected 2")
+          case _ => false
+        })
+      },
+      test("rejects custom encoder returning more fields than numFields") {
+        val tooLong = new CsvRecordEncoder[String] {
+          override val numFields = 1
+          override def encode(a: String) = Vector(a, "extra")
+        }
+        val composed = (tooLong, CsvRecordEncoder[Int]).tupled
+        val result = Try(composed.encode(("a", 1)))
+
+        assertTrue(result.failed.toOption.exists {
+          case e: IllegalArgumentException => e.getMessage.contains("returned 2 fields, expected 1")
+          case _ => false
+        })
       },
     ),
     suite("derive")(
