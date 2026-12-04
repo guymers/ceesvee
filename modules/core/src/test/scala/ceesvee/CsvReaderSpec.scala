@@ -3,12 +3,35 @@ package ceesvee
 import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
+import scala.util.Try
+
 object CsvReaderSpec extends ZIOSpecDefault {
 
   private val header = CsvHeader.create[Row](::("a", List("b", "c")))
   private val options = CsvReader.Options.Defaults
 
   override val spec = suite("CsvReader")(
+    suite("decode")(
+      test("valid and invalid rows") {
+        val result = CsvReader.decode[Row](Iterator("s,1,true\nbad,nope,true"), options).toList
+
+        assertTrue(result.length == 2) &&
+        assertTrue(result.headOption.contains(Right(Row("s", 1, true)))) &&
+        assertTrue(result.lift(1).exists(_.isLeft))
+      },
+      test("skips blank and comment lines") {
+        val opts = options.copy(skipBlankRows = true, commentPrefix = Some("#"))
+        val result = CsvReader.decode[Row](Iterator("\n# header comment\ns,1,true\n \n"), opts).toList
+
+        assertTrue(result == List(Right(Row("s", 1, true))))
+      },
+      test("throws LineTooLong when line exceeds maximumLineLength") {
+        val shortOptions = options.copy(maximumLineLength = 3)
+        val result = Try(CsvReader.decode[Row](Iterator("s,1,true"), shortOptions).toList)
+
+        assertTrue(result.failed.toOption.contains(CsvParser.Error.LineTooLong(3)))
+      },
+    ),
     suite("decodeWithHeader")(
       test("missing header") {
         val result = CsvReader.decodeWithHeader(Iterator("a,b\ns,1"), header, options)
@@ -40,6 +63,20 @@ object CsvReaderSpec extends ZIOSpecDefault {
         val result = CsvReader.decodeWithHeader(Iterator("c,b,a\ntrue,1,s"), header, options)
 
         assertTrue(result.map(_.toList) == Right(List(Right(Row("s", 1, true)))))
+      },
+      test("skips comments and blank lines before header") {
+        val opts = options.copy(skipBlankRows = true, commentPrefix = Some("#"))
+        val result = CsvReader.decodeWithHeader(Iterator("\n# comment\nc,b,a\ntrue,1,s"), header, opts)
+
+        assertTrue(result.map(_.toList) == Right(List(Right(Row("s", 1, true)))))
+      },
+      test("throws LineTooLong on header or data row") {
+        val shortOptions = options.copy(maximumLineLength = 5)
+        val headerErr = Try(CsvReader.decodeWithHeader(Iterator("a,b,c,d\ns,1,true"), header, shortOptions))
+        val rowErr = Try(CsvReader.decodeWithHeader(Iterator("a,b,c\nlong,1,true"), header, shortOptions).map(_.toList))
+
+        assertTrue(headerErr.failed.toOption.contains(CsvParser.Error.LineTooLong(5))) &&
+        assertTrue(rowErr.failed.toOption.contains(CsvParser.Error.LineTooLong(5)))
       },
     ),
   )

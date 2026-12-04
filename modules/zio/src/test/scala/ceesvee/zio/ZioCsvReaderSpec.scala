@@ -1,6 +1,7 @@
 package ceesvee.zio
 
 import ceesvee.CsvHeader
+import ceesvee.CsvParser
 import ceesvee.CsvReader
 import ceesvee.CsvRecordDecoder
 import zio.Chunk
@@ -11,6 +12,22 @@ import zio.test.assertTrue
 object ZioCsvReaderSpec extends ZIOSpecDefault {
 
   private val options = CsvReader.Options.Defaults
+
+  private val decodeSuite = suite("decode")(
+    test("valid and invalid rows") {
+      ZStream.succeed("s,1,true\nbad,nope,true").via(ZioCsvReader.decode[Test](options)).runCollect.map { result =>
+        assertTrue(result.length == 2) &&
+        assertTrue(result.headOption.contains(Right(Test("s", 1, true)))) &&
+        assertTrue(result.lift(1).exists(_.isLeft))
+      }
+    },
+    test("propagates LineTooLong error") {
+      val shortOptions = options.copy(maximumLineLength = 3)
+      ZStream.succeed("s,1,true").via(ZioCsvReader.decode[Test](shortOptions)).runCollect.either.map { result =>
+        assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+      }
+    },
+  )
 
   private val decodeWithHeaderSuite = suite("decode with header")(
     test("no rows") {
@@ -66,9 +83,27 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result == Left(Right(ZioCsvReader.Error.LineTooLong(3))))
       }
     },
+    test("skips comments, blank lines, and empty chunks before header") {
+      val opts = options.copy(skipBlankRows = true, commentPrefix = Some("#"))
+      val stream = ZStream.fromChunk(Chunk.empty[String]) ++
+        ZStream.succeed("\n# comment\nc,b,a\n") ++
+        ZStream.fromChunk(Chunk.empty[String]) ++
+        ZStream.succeed("true,1,s")
+
+      ZioCsvReader.decodeWithHeader(stream, Test.header, opts).runCollect.map { result =>
+        assertTrue(result == Chunk(Right(Test("s", 1, true))))
+      }
+    },
+    test("propagates upstream error after header") {
+      val stream: ZStream[Any, String, String] = ZStream.succeed("a,b,c\n") ++ ZStream.fail("boom")
+      ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
+        assertTrue(result == Left(Left("boom")))
+      }
+    },
   )
 
   override val spec = suite("ZioCsvReader")(
+    decodeSuite,
     decodeWithHeaderSuite,
   )
 

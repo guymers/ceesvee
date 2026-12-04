@@ -6,6 +6,8 @@ import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 import zio.test.check
 
+import java.nio.charset.StandardCharsets
+
 object CsvReaderWriterSpec extends ZIOSpecDefault {
 
   override val spec = suite("CsvReaderWriter")(
@@ -27,12 +29,28 @@ object CsvReaderWriterSpec extends ZIOSpecDefault {
       assertField("field\u3000") &&
       assertField("\u2003 a, \"b\" \u000C")
     },
+    test("multiline rows round-trip through CsvParser.parse and CsvParserVector.parse") {
+      val rows = List(
+        Chunk("plain", "line1\nline2", "a,\"b\"\r\nc"),
+        Chunk(" \u2003leading ", "", "trailing\r"),
+        Chunk("café", "€100", "\"quoted\""),
+      )
+      val csv = rows.map(CsvWriter.fieldsToLine).mkString("\n")
+      val parsedString = CsvParser.parse[Chunk](csv.grouped(7), CsvParser.Options.Defaults).toList
+      val parsedVector =
+        CsvParserVector.parse[Chunk](csv.getBytes(StandardCharsets.UTF_8).grouped(7), CsvParser.Options.Defaults).toList
+
+      assertTrue(parsedString == rows) &&
+      assertTrue(parsedVector == rows)
+    },
   )
 
   private def assertField(field: String) = assertFields(Chunk(field))
 
   private def assertFields(fields: Chunk[String]) = {
     val line = CsvWriter.fieldsToLine(fields)
-    assertTrue(CsvParser.parseLine[Chunk](line, CsvParser.Options.Defaults) == fields)
+    val bytes = line.getBytes(StandardCharsets.UTF_8)
+    assertTrue(CsvParser.parseLine[Chunk](line, CsvParser.Options.Defaults) == fields) &&
+    assertTrue(CsvParserVector.parseLine[Chunk](bytes, CsvParser.Options.Defaults) == fields)
   }
 }

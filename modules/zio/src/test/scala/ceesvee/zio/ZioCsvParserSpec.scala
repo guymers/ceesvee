@@ -22,6 +22,16 @@ object ZioCsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite
           assertTrue(result == Chunk(List("a", "b")))
         }
     },
+    test("splitLines handles empty chunks and quoted multiline lines") {
+      val stream = ZStream.fromChunk(Chunk.empty[String]) ++
+        ZStream.fromChunk(Chunk("a,\"b\nc\"\r")) ++
+        ZStream.fromChunk(Chunk.empty[String]) ++
+        ZStream.fromChunk(Chunk("\nd,e"))
+
+      stream.via(ZioCsvParser.splitLines(CsvParser.Options.Defaults)).runCollect.map { result =>
+        assertTrue(result == Chunk("a,\"b\nc\"", "d,e"))
+      }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

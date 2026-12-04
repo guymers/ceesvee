@@ -24,6 +24,18 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
           assertTrue(result == Chunk(List("a", "b")))
         }
     },
+    test("splitLines handles split multi-byte UTF-8 and empty chunks") {
+      val bytes = "a,\"€\ncafé\"\r\nb,d".getBytes(StandardCharsets.UTF_8)
+      val splitAt = bytes.indexOf(0xe2.toByte) + 1
+      val stream = ZStream.fromChunk(Chunk.empty[Byte]) ++
+        ZStream.fromChunk(Chunk.fromArray(bytes.slice(0, splitAt))) ++
+        ZStream.fromChunk(Chunk.empty[Byte]) ++
+        ZStream.fromChunk(Chunk.fromArray(bytes.slice(splitAt, bytes.length)))
+
+      stream.via(ZioCsvParserVector.splitLines(CsvParser.Options.Defaults)).runCollect.map { result =>
+        assertTrue(result == Chunk("a,\"€\ncafé\"", "b,d"))
+      }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

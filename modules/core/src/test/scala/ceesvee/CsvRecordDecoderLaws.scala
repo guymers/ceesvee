@@ -31,44 +31,57 @@ object CsvRecordDecoderLaws {
   given arbitraryC: Arbitrary[C] = Arbitrary { Arbitrary.arbString.arbitrary.map(C(_)) }
   given arbitraryFC: Arbitrary[CsvRecordDecoder[C]] = Arbitrary { Gen.const(CsvRecordDecoder[C]) }
 
-  // these instances are bullshit
   given arbitraryFAB: Arbitrary[CsvRecordDecoder[A => B]] = Arbitrary {
-    val decoder: CsvRecordDecoder[A => B] = new CsvRecordDecoder[A => B] {
-      override val numFields = 0
-      override def decode(fields: IndexedSeq[String]) = Right(a => B(if (a.v) 1 else 0))
-    }
-    Gen.const(decoder)
+    Gen.oneOf(
+      CsvRecordDecoder[Int].map(offset => (a: A) => B(if (a.v) offset + 1 else offset)),
+      CsvRecordDecoder[Int].emap(n => if (n >= 0) Right(n) else Left("negative"))
+        .map(offset => (a: A) => B(if (a.v) offset else -offset)),
+    )
   }
 
   given arbitraryFBC: Arbitrary[CsvRecordDecoder[B => C]] = Arbitrary {
-    val decoder: CsvRecordDecoder[B => C] = new CsvRecordDecoder[B => C] {
-      override val numFields = 0
-      override def decode(fields: IndexedSeq[String]) = Right(b => C(b.v.toString))
-    }
-    Gen.const(decoder)
+    Gen.oneOf(
+      CsvRecordDecoder[String].map(prefix => (b: B) => C(s"$prefix:${b.v}")),
+      CsvRecordDecoder[Int].map(n => (b: B) => C((b.v + n).toString)),
+    )
   }
 
   given cogenA: Cogen[A] = Cogen.cogenBoolean.contramap(_.v)
   given cogenB: Cogen[B] = Cogen.cogenInt.contramap(_.v)
   given cogenC: Cogen[C] = Cogen.cogenString.contramap(_.v)
 
-  given eqA: Eq[CsvRecordDecoder[A]] = Eq.instance { case (x, y) =>
-    val v = IndexedSeq("true")
-    x.numFields == y.numFields && x.decode(v) == y.decode(v)
+  private def eqOn[T](samples: IndexedSeq[IndexedSeq[String]]): Eq[CsvRecordDecoder[T]] = Eq.instance {
+    case (x, y) =>
+      x.numFields == y.numFields && samples.forall(v => x.decode(v) == y.decode(v))
   }
 
-  given eqB: Eq[CsvRecordDecoder[B]] = Eq.instance { case (x, y) =>
-    val v = IndexedSeq("42")
-    x.numFields == y.numFields && x.decode(v) == y.decode(v)
-  }
+  given eqA: Eq[CsvRecordDecoder[A]] = eqOn(IndexedSeq(
+    IndexedSeq("true"),
+    IndexedSeq("false"),
+    IndexedSeq("invalid"),
+    IndexedSeq.empty,
+  ))
 
-  given eqC: Eq[CsvRecordDecoder[C]] = Eq.instance { case (x, y) =>
-    val v = IndexedSeq("a string")
-    x.numFields == y.numFields && x.decode(v) == y.decode(v)
-  }
+  given eqB: Eq[CsvRecordDecoder[B]] = eqOn(IndexedSeq(
+    IndexedSeq("42"),
+    IndexedSeq("-1"),
+    IndexedSeq("nope"),
+    IndexedSeq.empty,
+  ))
 
-  given eqABC: Eq[CsvRecordDecoder[(A, B, C)]] = Eq.instance { case (x, y) =>
-    val v = IndexedSeq("true", "42", "a string")
-    x.numFields == y.numFields && x.decode(v) == y.decode(v)
-  }
+  given eqC: Eq[CsvRecordDecoder[C]] = eqOn(IndexedSeq(
+    IndexedSeq("a string"),
+    IndexedSeq("10", "20", "true"),
+    IndexedSeq("-5", "not-int", "bad-bool"),
+    IndexedSeq("bad", "1"),
+    IndexedSeq.empty,
+  ))
+
+  given eqABC: Eq[CsvRecordDecoder[(A, B, C)]] = eqOn(IndexedSeq(
+    IndexedSeq("true", "42", "a string"),
+    IndexedSeq("false", "-1", ""),
+    IndexedSeq("bad-bool", "not-int", "s"),
+    IndexedSeq("true", "not-int"),
+    IndexedSeq.empty,
+  ))
 }

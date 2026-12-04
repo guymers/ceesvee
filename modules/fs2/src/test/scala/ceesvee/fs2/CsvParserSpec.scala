@@ -40,6 +40,16 @@ object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
           assertTrue(result == List(List("a", "b")))
         }
     },
+    test("splitLines splits quoted multiline and CRLF lines and ignores empty strings") {
+      val input = Stream("", "a,\"b\nc\"\r", "\nd,e", "").covary[Task]
+      input
+        .through(Fs2CsvParser.splitLines(CsvParser.Options.Defaults))
+        .compile
+        .toList
+        .map { result =>
+          assertTrue(result == List("a,\"b\nc\"", "d,e"))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {
