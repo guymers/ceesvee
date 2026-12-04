@@ -1,9 +1,8 @@
 package ceesvee.zio
 
 import _root_.zio.Chunk
-import _root_.zio.Ref
 import _root_.zio.Trace as ZIOTrace
-import _root_.zio.ZIO
+import _root_.zio.stream.ZChannel
 import _root_.zio.stream.ZPipeline
 import ceesvee.CsvParser
 
@@ -13,7 +12,7 @@ object ZioCsvParser {
   import CsvParser.canIgnoreLines
   import CsvParser.ignoreLine
   import CsvParser.parseLine
-  import CsvParser.splitStrings
+  import CsvParser.splitStringsWithLimit
 
   /**
    * Turns a stream of strings into a stream of CSV records.
@@ -47,32 +46,35 @@ object ZioCsvParser {
    */
   def splitLines(
     options: CsvParser.Options,
-  )(using ZIOTrace): ZPipeline[Any, CsvParser.Error, String, String] = ZPipeline.fromPush {
+  )(using ZIOTrace): ZPipeline[Any, CsvParser.Error, String, String] = {
     val maxLineLength = options.maximumLineLength
 
-    Ref.make(State.initial).map { stateRef => (chunk: Option[Chunk[String]]) =>
-      (chunk match {
-        case None =>
-          stateRef.getAndSet(State.initial).map { case State(leftover, _, _) =>
-            if (leftover.isEmpty) Chunk.empty else Chunk(leftover)
+    @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+    def loop(state: State): ZChannel[Any, Nothing, Chunk[String], Any, CsvParser.Error, Chunk[String], Unit] =
+      ZChannel.readWithCause(
+        in = (strings: Chunk[String]) =>
+          splitStringsWithLimit[Chunk](strings, state, maxLineLength) match {
+            case None => ZChannel.fail(Error.LineTooLong(maxLineLength))
+            case Some((newState, lines)) =>
+              if (lines.isEmpty) {
+                loop(newState)
+              } else {
+                ZChannel.write(lines) *> loop(newState)
+              }
+          },
+        halt = cause => ZChannel.refailCause(cause),
+        done = _ => {
+          val leftover = state.leftover
+          if (leftover.length > maxLineLength) {
+            ZChannel.fail(Error.LineTooLong(maxLineLength))
+          } else if (leftover.isEmpty) {
+            ZChannel.unit
+          } else {
+            ZChannel.write(Chunk.single(leftover))
           }
+        },
+      )
 
-        case Some(strings) =>
-          stateRef.get.flatMap { state =>
-            if (state.pendingLineLength > maxLineLength) {
-              ZIO.fail(Error.LineTooLong(maxLineLength))
-            } else {
-              stateRef.modify(splitStrings(strings, _).swap)
-            }
-          }
-
-      }).flatMap { lines =>
-        if (lines.exists(_.length > maxLineLength)) {
-          ZIO.fail(Error.LineTooLong(maxLineLength))
-        } else {
-          ZIO.succeed(lines)
-        }
-      }
-    }
+    ZPipeline.fromChannel(loop(State.initial))
   }
 }

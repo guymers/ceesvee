@@ -37,7 +37,9 @@ object CsvParser {
       skipBlankRows: Boolean,
       trim: Trim,
       delimiter: Options.Delimiter,
-    ) extends Options
+    ) extends Options {
+      require(maximumLineLength >= 0, s"maximumLineLength must be non-negative, got ${maximumLineLength.toString}")
+    }
 
     def apply(
       commentPrefix: Option[String],
@@ -126,42 +128,35 @@ object CsvParser {
   ))
   private final class SplitLinesIterator(in: Iterator[String], options: Options) extends Iterator[String] {
     // empty strings cannot produce a line, filtering them here keeps hasNext consistent
-    private val chunks = in.filter(_.nonEmpty)
+    private var chunks = in.filter(_.nonEmpty)
     private val toOutput = mutable.Queue.empty[String]
     private var state = State.initial
 
-    override def hasNext = toOutput.nonEmpty || chunks.hasNext || state.leftover.nonEmpty
+    override def hasNext = toOutput.nonEmpty || state.leftover.nonEmpty || chunks.hasNext
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
         toOutput.dequeue()
-      } else {
-        val leftover = state.leftover
-        if (!chunks.hasNext) {
-          if (leftover.length > options.maximumLineLength) {
-            throw Error.LineTooLong(options.maximumLineLength)
-          } else if (leftover.nonEmpty) {
-            state = State.initial
-            leftover
-          } else {
-            throw new NoSuchElementException("next on empty iterator")
-          }
+      } else if (chunks.hasNext) {
+        val newState = splitString(chunks.next(), state, toOutput)
+        if (newState.pendingLineLength > options.maximumLineLength || toOutput.exists(_.length > options.maximumLineLength)) {
+          toOutput.clear()
+          state = State.initial
+          chunks = Iterator.empty
+          throw Error.LineTooLong(options.maximumLineLength)
         } else {
-          if (state.pendingLineLength > options.maximumLineLength) {
-            throw Error.LineTooLong(options.maximumLineLength)
-          }
-
-          val str = chunks.next()
-          val newState = splitString(str, state, toOutput)
-          toOutput.foreach { line =>
-            if (line.length > options.maximumLineLength) {
-              toOutput.clear()
-              throw Error.LineTooLong(options.maximumLineLength)
-            }
-          }
           state = newState
           next()
         }
+      } else if (state.leftover.length > options.maximumLineLength) {
+        state = State.initial
+        throw Error.LineTooLong(options.maximumLineLength)
+      } else if (state.leftover.nonEmpty) {
+        val leftover = state.leftover
+        state = State.initial
+        leftover
+      } else {
+        throw new NoSuchElementException("next on empty iterator")
       }
     }
   }
@@ -220,6 +215,36 @@ object CsvParser {
     "org.wartremover.warts.Var",
     "org.wartremover.warts.While",
   ))
+  private[ceesvee] def splitStringsWithLimit[C[S] <: Iterable[S]](
+    strings: IterableOnce[String],
+    state: State,
+    maxLineLength: Int,
+  )(using f: Factory[String, C[String]]): Option[(State, C[String])] = {
+    if (state.pendingLineLength > maxLineLength) {
+      None
+    } else {
+      val builder = f.newBuilder
+      var currentState = state
+
+      val it = strings.iterator
+      while (it.hasNext && currentState.pendingLineLength <= maxLineLength) {
+        currentState = splitString(it.next(), currentState, builder)
+      }
+
+      val lines = builder.result()
+      if (currentState.pendingLineLength > maxLineLength || lines.exists(_.length > maxLineLength)) {
+        None
+      } else {
+        Some((currentState, lines))
+      }
+    }
+  }
+
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.MutableDataStructures",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
   private def splitString(
     string: String,
     state: State,
@@ -229,12 +254,12 @@ object CsvParser {
       state
     } else {
       val leftover = state.leftover
-      val concat = leftover.concat(string)
+      val concat = if (leftover.isEmpty) string else leftover.concat(string)
       var insideQuoteIndex = state.insideQuoteIndex
       var insideQuote = false
       var i =
         if (insideQuoteIndex >= 0) insideQuoteIndex
-        else if (state.previousCarriageReturn) leftover.length - 1
+        else if (state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
         else leftover.length
       var sliceStart = 0
 
@@ -245,14 +270,12 @@ object CsvParser {
             if (insideQuote) {
               if ((i + 1) == concat.length) { // last char
                 i += 1 // not enough information
+              } else if (concat.charAt(i + 1) == '"') { // escaped quote
+                i += 2
               } else {
-                if (concat.charAt(i + 1) == '"') { // escaped quote
-                  i += 2
-                } else {
-                  insideQuote = false
-                  insideQuoteIndex = -1
-                  i += 1
-                }
+                insideQuote = false
+                insideQuoteIndex = -1
+                i += 1
               }
             } else {
               insideQuote = true
@@ -272,18 +295,14 @@ object CsvParser {
           case '\r' =>
             if (insideQuote) {
               i += 1
+            } else if ((i + 1) == concat.length) { // last char; previousCarriageReturn set later
+              i += 1
+            } else if (concat.charAt(i + 1) == '\n') {
+              val _ = out.addOne(concat.substring(sliceStart, i))
+              i += 2
+              sliceStart = i
             } else {
-              if ((i + 1) == concat.length) { // last char
-                i += 1 // previousCarriageReturn set later
-              } else {
-                if (concat.charAt(i + 1) == '\n') {
-                  val _ = out.addOne(concat.substring(sliceStart, i))
-                  i += 2
-                  sliceStart = i
-                } else {
-                  i += 1
-                }
-              }
+              i += 1
             }
 
           case _ =>

@@ -15,7 +15,7 @@ object Fs2CsvParser {
   import CsvParser.canIgnoreLines
   import CsvParser.ignoreLine
   import CsvParser.parseLine
-  import CsvParser.splitStrings
+  import CsvParser.splitStringsWithLimit
 
   /**
    * Turns a stream of strings into a stream of CSV records.
@@ -73,16 +73,14 @@ object Fs2CsvParser {
           }
 
         case Some((chunk, stream)) =>
-          if (state.pendingLineLength > options.maximumLineLength) {
-            Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
-          } else {
-            val (newState, lines) = splitStrings(chunk.toArraySeq, state)
-
-            if (lines.exists(_.length > options.maximumLineLength)) {
-              Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
-            } else {
-              Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)
-            }
+          splitStringsWithLimit[ArraySeq](chunk.iterator, state, options.maximumLineLength) match {
+            case None => Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
+            case Some((newState, lines)) =>
+              if (lines.isEmpty) {
+                go(stream, newState, first = false)
+              } else {
+                Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)
+              }
           }
       }
 
