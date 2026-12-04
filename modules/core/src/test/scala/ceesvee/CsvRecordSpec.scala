@@ -205,6 +205,28 @@ object CsvRecordSpec extends ZIOSpecDefault {
           ),
         )))
       },
+      test("emapAtIndex standalone and nested shifts indices") {
+        val innerDecoder = CsvRecordDecoder.derived[TestCustomError].emapAtIndex { v =>
+          if (v.int == 0) Left((1, "int cannot be 0"))
+          else Right(v)
+        }
+        given CsvRecordDecoder[TestCustomError] = innerDecoder
+        case class Outer(prefix: String, inner: TestCustomError) derives CsvRecordDecoder
+
+        val standaloneFields = Vector("a", "0")
+        val nestedFields = Vector("p", "a", "0")
+
+        assertTrue(innerDecoder.decode(standaloneFields) == Left(CsvRecordDecoder.Errors(
+          raw = standaloneFields,
+          errors = SortedMap(1 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+          records = Nil,
+        ))) &&
+        assertTrue(CsvRecordDecoder[Outer].decode(nestedFields) == Left(CsvRecordDecoder.Errors(
+          raw = nestedFields,
+          errors = SortedMap(2 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+          records = Nil,
+        )))
+      },
     ),
     suite("nested optional object")(
       test("not present") {

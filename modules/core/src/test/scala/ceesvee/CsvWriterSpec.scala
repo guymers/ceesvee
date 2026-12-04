@@ -88,6 +88,14 @@ object CsvWriterSpec extends ZIOSpecDefault {
         assertTrue(encodeOne((TestCustomError("b,c", 4), 5))(using product) == "\"b,c\",4,5") &&
         assertTrue(encodeOne((4, "b,c"))(using contramap) == "\"b,c\",4")
       },
+      test("encodeWithHeader") {
+        val rows = List(TestCustomError("a,b", 1), TestCustomError("plain", 2))
+        val encoded = CsvWriter.encodeWithHeader(List("col,1", "col 2"), rows.iterator).toList
+        val emptyEncoded = CsvWriter.encodeWithHeader(List("a", "b"), Iterator.empty[TestCustomError]).toList
+
+        assertTrue(encoded == List("\"col,1\",col 2", "\"a,b\",1", "plain,2")) &&
+        assertTrue(emptyEncoded == List("a,b"))
+      },
       test("custom encoder") {
         val custom = new CsvRecordEncoder[(String, Int)] {
           override val numFields = 2
