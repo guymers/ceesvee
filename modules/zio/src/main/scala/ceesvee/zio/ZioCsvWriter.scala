@@ -24,6 +24,9 @@ object ZioCsvWriter {
   def encode[R, E, A](
     rows: ZStream[R, E, A],
   )(using encoder: CsvRecordEncoder[A], trace: ZIOTrace): ZStream[R, E, String] = {
-    rows.map(CsvWriter.encodeRow(_, encoder))
+    rows.mapChunks { chunk =>
+      val builder = CsvWriter.newLineBuilder(encoder)
+      chunk.map(CsvWriter.encodeRowInto(_, encoder, builder))
+    }
   }
 }

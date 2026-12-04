@@ -128,11 +128,76 @@ object CsvRecordEncoder extends CsvRecordEncoder1 {
 sealed trait CsvRecordEncoder1 extends CsvRecordEncoder2 { self: CsvRecordEncoder.type =>
 
   given fieldString: CsvRecordEncoder[String] = createField[String]
-  given fieldBoolean: CsvRecordEncoder[Boolean] = createField[Boolean]
-  given fieldInt: CsvRecordEncoder[Int] = createField[Int]
-  given fieldLong: CsvRecordEncoder[Long] = createField[Long]
-  given fieldFloat: CsvRecordEncoder[Float] = createField[Float]
-  given fieldDouble: CsvRecordEncoder[Double] = createField[Double]
+  given fieldBoolean: CsvRecordEncoder[Boolean] = new CsvRecordEncoder[Boolean] {
+    override val numFields = 1
+    override def encode(t: Boolean) = ArraySeq.unsafeWrapArray(Array(if (t) "true" else "false"))
+    override private[ceesvee] def encodeInto(t: Boolean, out: Array[String], offset: Int) = {
+      out.update(offset, if (t) "true" else "false")
+    }
+    override private[ceesvee] def appendTo(t: Boolean, builder: java.lang.StringBuilder, hasField: Boolean) = {
+      if (hasField) {
+        val _ = builder.append(',')
+      }
+      val _ = builder.append(if (t) "true" else "false")
+      true
+    }
+  }
+  given fieldInt: CsvRecordEncoder[Int] = new CsvRecordEncoder[Int] {
+    override val numFields = 1
+    override def encode(t: Int) = ArraySeq.unsafeWrapArray(Array(t.toString))
+    override private[ceesvee] def encodeInto(t: Int, out: Array[String], offset: Int) = {
+      out.update(offset, t.toString)
+    }
+    override private[ceesvee] def appendTo(t: Int, builder: java.lang.StringBuilder, hasField: Boolean) = {
+      if (hasField) {
+        val _ = builder.append(',')
+      }
+      val _ = builder.append(t)
+      true
+    }
+  }
+  given fieldLong: CsvRecordEncoder[Long] = new CsvRecordEncoder[Long] {
+    override val numFields = 1
+    override def encode(t: Long) = ArraySeq.unsafeWrapArray(Array(t.toString))
+    override private[ceesvee] def encodeInto(t: Long, out: Array[String], offset: Int) = {
+      out.update(offset, t.toString)
+    }
+    override private[ceesvee] def appendTo(t: Long, builder: java.lang.StringBuilder, hasField: Boolean) = {
+      if (hasField) {
+        val _ = builder.append(',')
+      }
+      val _ = builder.append(t)
+      true
+    }
+  }
+  given fieldFloat: CsvRecordEncoder[Float] = new CsvRecordEncoder[Float] {
+    override val numFields = 1
+    override def encode(t: Float) = ArraySeq.unsafeWrapArray(Array(t.toString))
+    override private[ceesvee] def encodeInto(t: Float, out: Array[String], offset: Int) = {
+      out.update(offset, t.toString)
+    }
+    override private[ceesvee] def appendTo(t: Float, builder: java.lang.StringBuilder, hasField: Boolean) = {
+      if (hasField) {
+        val _ = builder.append(',')
+      }
+      val _ = builder.append(t)
+      true
+    }
+  }
+  given fieldDouble: CsvRecordEncoder[Double] = new CsvRecordEncoder[Double] {
+    override val numFields = 1
+    override def encode(t: Double) = ArraySeq.unsafeWrapArray(Array(t.toString))
+    override private[ceesvee] def encodeInto(t: Double, out: Array[String], offset: Int) = {
+      out.update(offset, t.toString)
+    }
+    override private[ceesvee] def appendTo(t: Double, builder: java.lang.StringBuilder, hasField: Boolean) = {
+      if (hasField) {
+        val _ = builder.append(',')
+      }
+      val _ = builder.append(t)
+      true
+    }
+  }
 }
 
 sealed trait CsvRecordEncoder2 extends CsvRecordEncoder3 { self: CsvRecordEncoder.type =>

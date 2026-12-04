@@ -23,6 +23,9 @@ object Fs2CsvWriter {
   def encode[F[_], A](
     rows: Stream[F, A],
   )(using E: CsvRecordEncoder[A]): Stream[F, String] = {
-    rows.map(CsvWriter.encodeRow(_, E))
+    rows.mapChunks { chunk =>
+      val builder = CsvWriter.newLineBuilder(E)
+      chunk.map(CsvWriter.encodeRowInto(_, E, builder))
+    }
   }
 }
