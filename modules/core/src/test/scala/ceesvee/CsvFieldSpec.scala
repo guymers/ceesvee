@@ -31,6 +31,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           assertGolden(c)
         }
       },
+      test("empty") {
+        val result = CsvFieldDecoder[Char].decode("")
+        assertTrue(result == Left(Error("", "invalid character value, expected a single character")))
+      },
       test("invalid") {
         val result = CsvFieldDecoder[Char].decode("ab")
         assertTrue(result == Left(Error("ab", "invalid character value, expected a single character")))
@@ -79,6 +83,17 @@ object CsvFieldSpec extends ZIOSpecDefault {
       )
     }*),
     suite("numbers")(
+      suite("byte")(
+        test("valid") {
+          check(Gen.byte) { b =>
+            assertGolden(b)
+          }
+        },
+        test("invalid") {
+          val result = CsvFieldDecoder[Byte].decode("128")
+          assertTrue(result == Left(Error("128", "invalid numeric value")))
+        },
+      ),
       suite("short")(
         test("valid") {
           check(Gen.short) { s =>
@@ -169,6 +184,13 @@ object CsvFieldSpec extends ZIOSpecDefault {
           assertTrue(result == Left(Error(
             "2000-00-01",
             "Invalid value for MonthOfYear (valid values 1 - 12): 0",
+          )))
+        },
+        test("multiline invalid") {
+          val result = CsvFieldDecoder[LocalDate].decode("2000-01-01\nbad")
+          assertTrue(result == Left(Error(
+            "2000-01-01\nbad",
+            "invalid date, expected a value such as 2021-12-03",
           )))
         },
       ),
@@ -279,6 +301,59 @@ object CsvFieldSpec extends ZIOSpecDefault {
           "https:\\example.com",
           "Illegal character in opaque part at index 6: https:\\example.com",
         )))
+      },
+    ),
+    suite("combinators")(
+      test("map, emap, eemap, contramap") {
+        val mapped = CsvFieldDecoder[Int].map(_ * 2)
+        val emapped = CsvFieldDecoder[Int].emap(i => if (i > 0) Right(i) else Left("must be positive"))
+        val eemapped = CsvFieldDecoder[Int].eemap(i => if (i > 0) Right(i) else Left(Error(i.toString, "non-positive")))
+        val encoder = CsvFieldEncoder[Int].contramap[String](_.length)
+
+        assertTrue(mapped.decode("21") == Right(42)) &&
+        assertTrue(emapped.decode("5") == Right(5)) &&
+        assertTrue(emapped.decode("-1") == Left(Error("-1", "must be positive"))) &&
+        assertTrue(eemapped.decode("5") == Right(5)) &&
+        assertTrue(eemapped.decode("0") == Left(Error("0", "non-positive"))) &&
+        assertTrue(encoder.encode("hello") == "5")
+      },
+      test("instanceIllegalArgument handles null exception message") {
+        val decoder = CsvFieldDecoder.instanceIllegalArgument[Int](_ => throw new IllegalArgumentException())
+        assertTrue(decoder.decode("x") == Left(Error("x", "invalid value")))
+      },
+      test("empty string fails for non-string decoders") {
+        assertTrue(
+          CsvFieldDecoder[Boolean].decode("").isLeft,
+          CsvFieldDecoder[Short].decode("").isLeft,
+          CsvFieldDecoder[Int].decode("").isLeft,
+          CsvFieldDecoder[Long].decode("").isLeft,
+          CsvFieldDecoder[Float].decode("").isLeft,
+          CsvFieldDecoder[Double].decode("").isLeft,
+          CsvFieldDecoder[BigInt].decode("").isLeft,
+          CsvFieldDecoder[BigDecimal].decode("").isLeft,
+          CsvFieldDecoder[LocalDate].decode("").isLeft,
+          CsvFieldDecoder[LocalDateTime].decode("").isLeft,
+          CsvFieldDecoder[LocalTime].decode("").isLeft,
+          CsvFieldDecoder[Instant].decode("").isLeft,
+          CsvFieldDecoder[OffsetDateTime].decode("").isLeft,
+          CsvFieldDecoder[ZonedDateTime].decode("").isLeft,
+          CsvFieldDecoder[ZoneId].decode("").isLeft,
+          CsvFieldDecoder[UUID].decode("").isLeft,
+        )
+      },
+      test("mixed-case booleans, large BigInt, and special floats") {
+        val huge = BigInt("9" * 50)
+        assertTrue(
+          CsvFieldDecoder[Boolean].decode("Yes") == Right(true),
+          CsvFieldDecoder[Boolean].decode("No") == Right(false),
+          CsvFieldDecoder[Boolean].decode("TrUe") == Right(true),
+          CsvFieldDecoder[Boolean].decode("F") == Right(false),
+          CsvFieldDecoder[BigInt].decode(huge.toString) == Right(huge),
+          CsvFieldDecoder[Double].decode("Infinity") == Right(Double.PositiveInfinity),
+          CsvFieldDecoder[Double].decode("-Infinity") == Right(Double.NegativeInfinity),
+          CsvFieldDecoder[Double].decode("NaN").exists(_.isNaN),
+          CsvFieldDecoder[Float].decode("NaN").exists(_.isNaN),
+        )
       },
     ),
   )

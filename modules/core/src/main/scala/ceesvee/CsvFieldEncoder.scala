@@ -35,6 +35,7 @@ object CsvFieldEncoder {
     case false => "false"
   }
 
+  given byte: CsvFieldEncoder[Byte] = fromToString
   given short: CsvFieldEncoder[Short] = fromToString
   given int: CsvFieldEncoder[Int] = fromToString
   given long: CsvFieldEncoder[Long] = fromToString
