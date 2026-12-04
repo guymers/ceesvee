@@ -5,12 +5,27 @@ import fs2.Stream
 import zio.Chunk
 import zio.Task
 import zio.test.ZIOSpecDefault
+import zio.test.assertTrue
 
 object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
   import zio.interop.catz.asyncInstance
 
   override val spec = suite("CsvParser")(
     parserSuite,
+    test("emits valid lines before failing on oversized leftover") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      Stream
+        .emit("a,b\nabcd")
+        .covary[Task]
+        .through(Fs2CsvParser.parse(options))
+        .take(1)
+        .map(_.toList)
+        .compile
+        .toList
+        .map { result =>
+          assertTrue(result == List(List("a", "b")))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

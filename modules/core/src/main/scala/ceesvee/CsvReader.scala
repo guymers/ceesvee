@@ -72,7 +72,7 @@ object CsvReader {
    *
    * The given strings must contain new lines as this method splits on them.
    *
-   * Blank lines and lines starting with '#' are ignored.
+   * Blank lines and comment lines are ignored according to `options`.
    *
    * A UTF-8 BOM is not stripped: remove it before calling this method.
    */

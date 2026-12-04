@@ -114,7 +114,10 @@ object CsvParserVector {
   private val CarriageReturn: Byte = '\r'
   private val Utf8 = StandardCharsets.UTF_8
 
-  private val ByteVectorSpecies = ByteVector.SPECIES_PREFERRED
+  private val ByteVectorSpecies = {
+    // VectorMask.toLong/fromLong supports at most 64 lanes (512 bits)
+    if (ByteVector.SPECIES_PREFERRED.length() > 64) ByteVector.SPECIES_512 else ByteVector.SPECIES_PREFERRED
+  }
 
   private[ceesvee] def splitBytes[C[S] <: Iterable[S]](
     bytes: Array[Byte],
