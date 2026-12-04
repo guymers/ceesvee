@@ -143,8 +143,11 @@ object CsvHeader {
       if (ordering.zipWithIndex.forall({ case (a, b) => a == b })) {
         new Decoder[T] {
           override def withHeaders(fields: IndexedSeq[String]) = headers.iterator.zip(fields).toMap
-          override def decode(fields: IndexedSeq[String]) = D.decode(fields)
-            .left.map(convertError(_, withHeaders(fields)))
+          @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+          override def decode(fields: IndexedSeq[String]) = D.decode(fields) match {
+            case r @ Right(_) => r.asInstanceOf[Either[Errors, T]]
+            case Left(err) => Left(convertError(err, withHeaders(fields)))
+          }
         }
       } else {
         // number of row fields needed to cover every expected header
@@ -161,6 +164,7 @@ object CsvHeader {
             }.toMap
           }
           @SuppressWarnings(Array(
+            "org.wartremover.warts.AsInstanceOf",
             "org.wartremover.warts.MutableDataStructures",
             "org.wartremover.warts.SeqApply",
             "org.wartremover.warts.Var",
@@ -177,8 +181,10 @@ object CsvHeader {
                 i += 1
               }
 
-              D.decode(ArraySeq.unsafeWrapArray(reordered))
-                .left.map(convertError(_, withHeaders(fields)))
+              D.decode(ArraySeq.unsafeWrapArray(reordered)) match {
+                case r @ Right(_) => r.asInstanceOf[Either[Errors, T]]
+                case Left(err) => Left(convertError(err, withHeaders(fields)))
+              }
             } else {
               val missingBuilder = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
               var i = 0

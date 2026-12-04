@@ -52,8 +52,20 @@ class CsvRecordDecoderInstance[A](
 
     while (index < count) {
       val num = fieldCounts(index)
-      instances(index).decodeAt(fields, absoluteOffset, num) match {
-        case Left(error) =>
+      val errOpt: Option[CsvRecordDecoder.Errors] = instances(index) match {
+        case direct: CsvRecordDecoder.DirectFieldDecoder[?] =>
+          direct.decodeAtInto(fields, absoluteOffset, values, index)
+        case other =>
+          other.decodeAt(fields, absoluteOffset, num) match {
+            case Right(v) =>
+              values.update(index, v)
+              None
+            case Left(error) =>
+              Some(error)
+          }
+      }
+      errOpt match {
+        case Some(error) =>
           val acc = errors match {
             case Some(a) => a
             case None =>
@@ -62,8 +74,7 @@ class CsvRecordDecoderInstance[A](
               a
           }
           acc.add(error, localOffset)
-        case Right(v) =>
-          values.update(index, v)
+        case None => ()
       }
       index += 1
       localOffset += num

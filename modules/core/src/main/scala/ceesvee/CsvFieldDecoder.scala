@@ -4,6 +4,7 @@ import java.net.URI
 import java.time.*
 import java.time.format.DateTimeParseException
 import java.util.UUID
+import scala.annotation.switch
 import scala.util.control.NoStackTrace
 
 trait CsvFieldDecoder[A] { self =>
@@ -42,26 +43,37 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
   // "true", "t", "yes", "y" are true
   // "false", "f", "no", "n" are false
   // anything else is an error
-  given boolean: CsvFieldDecoder[Boolean] = {
-    val truesStr = "'t','true','y','yes'"
-    val falsesStr = "'f','false','n','no'"
+  private val RightTrue: Either[Error, Boolean] = Right(true)
+  private val RightFalse: Either[Error, Boolean] = Right(false)
+  private[ceesvee] val InvalidBooleanMessage =
+    "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'"
 
-    instance { str =>
-      val isTrue =
-        str.equalsIgnoreCase("true") ||
-        str.equalsIgnoreCase("t") ||
-        str.equalsIgnoreCase("yes") ||
-        str.equalsIgnoreCase("y")
+  private[ceesvee] def parseBoolean(str: String): Int = {
+    (str.length: @switch) match {
+      case 1 =>
+        (str.charAt(0): @switch) match {
+          case 't' | 'T' | 'y' | 'Y' => 1
+          case 'f' | 'F' | 'n' | 'N' => 0
+          case _ => -1
+        }
+      case 2 =>
+        if (str.equalsIgnoreCase("no")) 0 else -1
+      case 3 =>
+        if (str.equalsIgnoreCase("yes")) 1 else -1
+      case 4 =>
+        if (str.equalsIgnoreCase("true")) 1 else -1
+      case 5 =>
+        if (str.equalsIgnoreCase("false")) 0 else -1
+      case _ =>
+        -1
+    }
+  }
 
-      def isFalse =
-        str.equalsIgnoreCase("false") ||
-        str.equalsIgnoreCase("f") ||
-        str.equalsIgnoreCase("no") ||
-        str.equalsIgnoreCase("n")
-
-      if (isTrue) Right(true)
-      else if (isFalse) Right(false)
-      else Left(Error(str, s"invalid boolean value valid values are $truesStr and $falsesStr"))
+  given boolean: CsvFieldDecoder[Boolean] = instance { str =>
+    (parseBoolean(str): @switch) match {
+      case 1 => RightTrue
+      case 0 => RightFalse
+      case _ => Left(Error(str, InvalidBooleanMessage))
     }
   }
 

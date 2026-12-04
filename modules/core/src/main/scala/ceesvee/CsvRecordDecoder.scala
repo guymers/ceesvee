@@ -2,6 +2,7 @@ package ceesvee
 
 import ceesvee.util.<:!<
 
+import scala.annotation.switch
 import scala.collection.immutable.SortedMap
 import scala.util.control.NoStackTrace
 
@@ -35,11 +36,17 @@ trait CsvRecordDecoder[A] { self =>
    */
   final def emap[B](f: A => Either[String, B]): CsvRecordDecoder[B] = new CsvRecordDecoder[B] {
     override val numFields = self.numFields
-    override def decode(fields: IndexedSeq[String]) = {
-      self.decode(fields).flatMap(a => f(a).left.map(recordError(_, fields)))
-    }
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+    @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
     override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, length).flatMap(a => f(a).left.map(recordError(_, fields)))
+      self.decodeAt(fields, offset, length) match {
+        case Right(a) =>
+          f(a) match {
+            case r @ Right(_) => r.asInstanceOf[Either[CsvRecordDecoder.Errors, B]]
+            case Left(reason) => Left(recordError(reason, fields))
+          }
+        case l @ Left(_) => l.asInstanceOf[Either[CsvRecordDecoder.Errors, B]]
+      }
     }
 
     private def recordError(reason: String, fields: IndexedSeq[String]) =
@@ -57,11 +64,17 @@ trait CsvRecordDecoder[A] { self =>
    */
   final def emapAtIndex[B](f: A => Either[(Int, String), B]): CsvRecordDecoder[B] = new CsvRecordDecoder[B] {
     override val numFields = self.numFields
-    override def decode(fields: IndexedSeq[String]) = {
-      self.decode(fields).flatMap(a => f(a).left.map(fieldError(_, fields)))
-    }
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+    @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
     override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, length).flatMap(a => f(a).left.map(fieldError(_, fields)))
+      self.decodeAt(fields, offset, length) match {
+        case Right(a) =>
+          f(a) match {
+            case r @ Right(_) => r.asInstanceOf[Either[CsvRecordDecoder.Errors, B]]
+            case Left(error) => Left(fieldError(error, fields))
+          }
+        case l @ Left(_) => l.asInstanceOf[Either[CsvRecordDecoder.Errors, B]]
+      }
     }
 
     private def fieldError(error: (Int, String), fields: IndexedSeq[String]) = {
@@ -179,54 +192,297 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
   // Distinct empty String instance used internally to mark missing columns in reordered rows.
   private[ceesvee] val MissingField: String = new String("")
 
-  private[ceesvee] def createField[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[T] = {
-    new CsvRecordDecoder[T] {
-      override val numFields = 1
+  private[ceesvee] object DirectFieldDecoder {
+    inline val TagString = 0
+    inline val TagBoolean = 1
+    inline val TagInt = 2
+    inline val TagLong = 3
+    inline val TagFloat = 4
+    inline val TagDouble = 5
+    inline val TagOptString = 6
+    inline val TagOptBoolean = 7
+    inline val TagOptInt = 8
+    inline val TagOptLong = 9
+    inline val TagOptFloat = 10
+    inline val TagOptDouble = 11
+    inline val TagGeneric = 12
+    inline val TagOptGeneric = 13
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+    private val RightTrueRecord: Either[Errors, Boolean] = Right(true)
+    private val RightFalseRecord: Either[Errors, Boolean] = Right(false)
+    private val SomeTrue: Option[Boolean] = Some(true)
+    private val SomeFalse: Option[Boolean] = Some(false)
+    private val RightSomeTrueRecord: Either[Errors, Option[Boolean]] = Right(SomeTrue)
+    private val RightSomeFalseRecord: Either[Errors, Option[Boolean]] = Right(SomeFalse)
+  }
 
-      @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-        if (offset >= fields.length) {
+  private[ceesvee] final class DirectFieldDecoder[A](
+    tag: Int,
+    genericDecoder: CsvFieldDecoder[?],
+  ) extends CsvRecordDecoder[A] {
+    import DirectFieldDecoder.*
+
+    override val numFields = 1
+
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+
+    @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.SeqApply"))
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+      if (offset >= fields.length) {
+        Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+      } else {
+        val field = fields(offset)
+        if (field eq MissingField) {
           Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
         } else {
-          val field = fields(offset)
-          if (field eq MissingField) {
-            Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-          } else {
-            D.decode(field).left.map { err =>
-              Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
-            }
+          (tag: @switch) match {
+            case TagString =>
+              Right(field).asInstanceOf[Either[Errors, A]]
+            case TagBoolean =>
+              CsvFieldDecoder.parseBoolean(field) match {
+                case 1 => RightTrueRecord.asInstanceOf[Either[Errors, A]]
+                case 0 => RightFalseRecord.asInstanceOf[Either[Errors, A]]
+                case _ => invalid(fields, field, CsvFieldDecoder.InvalidBooleanMessage)
+              }
+            case TagInt =>
+              try Right(field.toInt).asInstanceOf[Either[Errors, A]]
+              catch { case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required int") }
+            case TagLong =>
+              try Right(field.toLong).asInstanceOf[Either[Errors, A]]
+              catch { case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required long") }
+            case TagFloat =>
+              try Right(field.toFloat).asInstanceOf[Either[Errors, A]]
+              catch { case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required float") }
+            case TagDouble =>
+              try Right(field.toDouble).asInstanceOf[Either[Errors, A]]
+              catch {
+                case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required double")
+              }
+            case TagOptString =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else Right(Some(field)).asInstanceOf[Either[Errors, A]]
+            case TagOptBoolean =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                CsvFieldDecoder.parseBoolean(field) match {
+                  case 1 => RightSomeTrueRecord.asInstanceOf[Either[Errors, A]]
+                  case 0 => RightSomeFalseRecord.asInstanceOf[Either[Errors, A]]
+                  case _ => invalid(fields, field, CsvFieldDecoder.InvalidBooleanMessage)
+                }
+              }
+            case TagOptInt =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                try Right(Some(field.toInt)).asInstanceOf[Either[Errors, A]]
+                catch { case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required int") }
+              }
+            case TagOptLong =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                try Right(Some(field.toLong)).asInstanceOf[Either[Errors, A]]
+                catch {
+                  case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required long")
+                }
+              }
+            case TagOptFloat =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                try Right(Some(field.toFloat)).asInstanceOf[Either[Errors, A]]
+                catch {
+                  case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required float")
+                }
+              }
+            case TagOptDouble =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                try Right(Some(field.toDouble)).asInstanceOf[Either[Errors, A]]
+                catch {
+                  case _: NumberFormatException => invalid(fields, field, "invalid numeric value, required double")
+                }
+              }
+            case TagGeneric =>
+              genericDecoder.decode(field) match {
+                case r @ Right(_) => r.asInstanceOf[Either[Errors, A]]
+                case Left(err) => Left(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil))
+              }
+            case _ =>
+              if (isNone(field)) RightNone.asInstanceOf[Either[Errors, A]]
+              else {
+                genericDecoder.decode(field) match {
+                  case Right(v) => Right(Some(v)).asInstanceOf[Either[Errors, A]]
+                  case Left(err) => Left(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil))
+                }
+              }
           }
         }
       }
+    }
+
+    @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
+    def decodeAtInto(
+      fields: IndexedSeq[String],
+      offset: Int,
+      values: Array[Any],
+      valueIndex: Int,
+    ): Option[Errors] = {
+      if (offset >= fields.length) {
+        Some(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+      } else {
+        val field = fields(offset)
+        if (field eq MissingField) {
+          Some(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+        } else {
+          (tag: @switch) match {
+            case TagString =>
+              values.update(valueIndex, field)
+              None
+            case TagBoolean =>
+              CsvFieldDecoder.parseBoolean(field) match {
+                case 1 =>
+                  values.update(valueIndex, java.lang.Boolean.TRUE)
+                  None
+                case 0 =>
+                  values.update(valueIndex, java.lang.Boolean.FALSE)
+                  None
+                case _ =>
+                  invalidSome(fields, field, CsvFieldDecoder.InvalidBooleanMessage)
+              }
+            case TagInt =>
+              try {
+                values.update(valueIndex, Integer.valueOf(java.lang.Integer.parseInt(field)))
+                None
+              } catch {
+                case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required int")
+              }
+            case TagLong =>
+              try {
+                values.update(valueIndex, java.lang.Long.valueOf(java.lang.Long.parseLong(field)))
+                None
+              } catch {
+                case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required long")
+              }
+            case TagFloat =>
+              try {
+                values.update(valueIndex, java.lang.Float.valueOf(java.lang.Float.parseFloat(field)))
+                None
+              } catch {
+                case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required float")
+              }
+            case TagDouble =>
+              try {
+                values.update(valueIndex, java.lang.Double.valueOf(java.lang.Double.parseDouble(field)))
+                None
+              } catch {
+                case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required double")
+              }
+            case TagOptString =>
+              values.update(valueIndex, if (isNone(field)) None else Some(field))
+              None
+            case TagOptBoolean =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                CsvFieldDecoder.parseBoolean(field) match {
+                  case 1 =>
+                    values.update(valueIndex, SomeTrue)
+                    None
+                  case 0 =>
+                    values.update(valueIndex, SomeFalse)
+                    None
+                  case _ =>
+                    invalidSome(fields, field, CsvFieldDecoder.InvalidBooleanMessage)
+                }
+              }
+            case TagOptInt =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                try {
+                  values.update(valueIndex, Some(Integer.valueOf(java.lang.Integer.parseInt(field))))
+                  None
+                } catch {
+                  case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required int")
+                }
+              }
+            case TagOptLong =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                try {
+                  values.update(valueIndex, Some(java.lang.Long.valueOf(java.lang.Long.parseLong(field))))
+                  None
+                } catch {
+                  case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required long")
+                }
+              }
+            case TagOptFloat =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                try {
+                  values.update(valueIndex, Some(java.lang.Float.valueOf(java.lang.Float.parseFloat(field))))
+                  None
+                } catch {
+                  case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required float")
+                }
+              }
+            case TagOptDouble =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                try {
+                  values.update(valueIndex, Some(java.lang.Double.valueOf(java.lang.Double.parseDouble(field))))
+                  None
+                } catch {
+                  case _: NumberFormatException => invalidSome(fields, field, "invalid numeric value, required double")
+                }
+              }
+            case TagGeneric =>
+              genericDecoder.decode(field) match {
+                case Right(v) =>
+                  values.update(valueIndex, v)
+                  None
+                case Left(err) =>
+                  Some(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil))
+              }
+            case _ =>
+              if (isNone(field)) {
+                values.update(valueIndex, None)
+                None
+              } else {
+                genericDecoder.decode(field) match {
+                  case Right(v) =>
+                    values.update(valueIndex, Some(v))
+                    None
+                  case Left(err) =>
+                    Some(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil))
+                }
+              }
+          }
+        }
+      }
+    }
+
+    private def invalid(fields: IndexedSeq[String], field: String, msg: String): Either[Errors, A] = {
+      Left(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(CsvFieldDecoder.Error(field, msg))), Nil))
+    }
+
+    private def invalidSome(fields: IndexedSeq[String], field: String, msg: String): Option[Errors] = {
+      Some(Errors(fields, SortedMap(0 -> Errors.Field.Invalid(CsvFieldDecoder.Error(field, msg))), Nil))
     }
   }
 
+  private[ceesvee] def createField[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[T] = {
+    new DirectFieldDecoder[T](DirectFieldDecoder.TagGeneric, D)
+  }
+
   private[ceesvee] def createFieldOptional[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[Option[T]] = {
-    new CsvRecordDecoder[Option[T]] {
-      override val numFields = 1
-
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
-
-      @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-        if (offset >= fields.length) {
-          Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-        } else {
-          val field = fields(offset)
-          if (field eq MissingField) {
-            Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-          } else if (isNone(field)) {
-            RightNone
-          } else {
-            D.decode(field).map(Some(_)).left.map { err =>
-              Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
-            }
-          }
-        }
-      }
-    }
+    new DirectFieldDecoder[Option[T]](DirectFieldDecoder.TagOptGeneric, D)
   }
 
   // an empty string is considered `None`
@@ -236,19 +492,31 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
 // cache common field record decoders
 sealed trait CsvRecordDecoder1 extends CsvRecordDecoder2 { self: CsvRecordDecoder.type =>
 
-  given fieldString: CsvRecordDecoder[String] = createField[String]
-  given fieldBoolean: CsvRecordDecoder[Boolean] = createField[Boolean]
-  given fieldInt: CsvRecordDecoder[Int] = createField[Int]
-  given fieldLong: CsvRecordDecoder[Long] = createField[Long]
-  given fieldFloat: CsvRecordDecoder[Float] = createField[Float]
-  given fieldDouble: CsvRecordDecoder[Double] = createField[Double]
+  given fieldString: CsvRecordDecoder[String] =
+    new DirectFieldDecoder[String](DirectFieldDecoder.TagString, CsvFieldDecoder.string)
+  given fieldBoolean: CsvRecordDecoder[Boolean] =
+    new DirectFieldDecoder[Boolean](DirectFieldDecoder.TagBoolean, CsvFieldDecoder.boolean)
+  given fieldInt: CsvRecordDecoder[Int] =
+    new DirectFieldDecoder[Int](DirectFieldDecoder.TagInt, CsvFieldDecoder.int)
+  given fieldLong: CsvRecordDecoder[Long] =
+    new DirectFieldDecoder[Long](DirectFieldDecoder.TagLong, CsvFieldDecoder.long)
+  given fieldFloat: CsvRecordDecoder[Float] =
+    new DirectFieldDecoder[Float](DirectFieldDecoder.TagFloat, CsvFieldDecoder.float)
+  given fieldDouble: CsvRecordDecoder[Double] =
+    new DirectFieldDecoder[Double](DirectFieldDecoder.TagDouble, CsvFieldDecoder.double)
 
-  given fieldOptionalString: CsvRecordDecoder[Option[String]] = createFieldOptional[String]
-  given fieldOptionalBoolean: CsvRecordDecoder[Option[Boolean]] = createFieldOptional[Boolean]
-  given fieldOptionalInt: CsvRecordDecoder[Option[Int]] = createFieldOptional[Int]
-  given fieldOptionalLong: CsvRecordDecoder[Option[Long]] = createFieldOptional[Long]
-  given fieldOptionalFloat: CsvRecordDecoder[Option[Float]] = createFieldOptional[Float]
-  given fieldOptionalDouble: CsvRecordDecoder[Option[Double]] = createFieldOptional[Double]
+  given fieldOptionalString: CsvRecordDecoder[Option[String]] =
+    new DirectFieldDecoder[Option[String]](DirectFieldDecoder.TagOptString, CsvFieldDecoder.string)
+  given fieldOptionalBoolean: CsvRecordDecoder[Option[Boolean]] =
+    new DirectFieldDecoder[Option[Boolean]](DirectFieldDecoder.TagOptBoolean, CsvFieldDecoder.boolean)
+  given fieldOptionalInt: CsvRecordDecoder[Option[Int]] =
+    new DirectFieldDecoder[Option[Int]](DirectFieldDecoder.TagOptInt, CsvFieldDecoder.int)
+  given fieldOptionalLong: CsvRecordDecoder[Option[Long]] =
+    new DirectFieldDecoder[Option[Long]](DirectFieldDecoder.TagOptLong, CsvFieldDecoder.long)
+  given fieldOptionalFloat: CsvRecordDecoder[Option[Float]] =
+    new DirectFieldDecoder[Option[Float]](DirectFieldDecoder.TagOptFloat, CsvFieldDecoder.float)
+  given fieldOptionalDouble: CsvRecordDecoder[Option[Double]] =
+    new DirectFieldDecoder[Option[Double]](DirectFieldDecoder.TagOptDouble, CsvFieldDecoder.double)
 }
 
 sealed trait CsvRecordDecoder2 extends CsvRecordDecoder3 { self: CsvRecordDecoder.type =>
