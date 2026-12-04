@@ -75,11 +75,17 @@ trait CsvRecordDecoder[A] { self =>
     override val numFields = ff.numFields + self.numFields
     override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
     override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      ff.decodeAt(fields, offset, ff.numFields).flatMap { aToB =>
-        self.decodeAt(fields, offset + ff.numFields, self.numFields) match {
-          case Left(error) => Left(error.shiftFieldIndices(ff.numFields))
-          case Right(a) => Right(aToB(a))
-        }
+      ff.decodeAt(fields, offset, ff.numFields) match {
+        case Right(aToB) =>
+          self.decodeAt(fields, offset + ff.numFields, self.numFields) match {
+            case Right(a) => Right(aToB(a))
+            case Left(error) => Left(error.shiftFieldIndices(ff.numFields).withRaw(fields))
+          }
+        case Left(err1) =>
+          self.decodeAt(fields, offset + ff.numFields, self.numFields) match {
+            case Right(_) => Left(err1.withRaw(fields))
+            case Left(err2) => Left(err1.combine(err2, ff.numFields, fields))
+          }
       }
     }
   }
@@ -88,11 +94,17 @@ trait CsvRecordDecoder[A] { self =>
     override val numFields = self.numFields + fb.numFields
     override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
     override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, self.numFields).flatMap { a =>
-        fb.decodeAt(fields, offset + self.numFields, fb.numFields) match {
-          case Left(error) => Left(error.shiftFieldIndices(self.numFields))
-          case Right(b) => Right(f(a, b))
-        }
+      self.decodeAt(fields, offset, self.numFields) match {
+        case Right(a) =>
+          fb.decodeAt(fields, offset + self.numFields, fb.numFields) match {
+            case Right(b) => Right(f(a, b))
+            case Left(error) => Left(error.shiftFieldIndices(self.numFields).withRaw(fields))
+          }
+        case Left(err1) =>
+          fb.decodeAt(fields, offset + self.numFields, fb.numFields) match {
+            case Right(_) => Left(err1.withRaw(fields))
+            case Left(err2) => Left(err1.combine(err2, self.numFields, fields))
+          }
       }
     }
   }
@@ -125,6 +137,20 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
     private[ceesvee] def shiftFieldIndices(offset: Int) = copy(
       errors = errors.map { case (i, error) => (i + offset, error) },
     )
+
+    private[ceesvee] def withRaw(fields: IndexedSeq[String]): Errors = {
+      if (raw eq fields) this else copy(raw = fields)
+    }
+
+    @SuppressWarnings(Array("org.wartremover.warts.MutableDataStructures"))
+    private[ceesvee] def combine(other: Errors, offset: Int, fields: IndexedSeq[String]): Errors = {
+      val fieldErrors = SortedMap.newBuilder[Int, Errors.Field]
+      val _ = fieldErrors.addAll(errors)
+      other.errors.foreachEntry { case (i, error) =>
+        val _ = fieldErrors.addOne((i + offset, error))
+      }
+      Errors(fields, fieldErrors.result(), records ::: other.records)
+    }
   }
   object Errors {
 
@@ -259,7 +285,11 @@ sealed trait CsvRecordDecoder3 extends CsvRecordDecoder4 { self: CsvRecordDecode
           }
         }
 
-        if (allNone) RightNone else D.decodeAt(fields, offset, numFields).map(Some(_))
+        if (allNone) RightNone
+        else D.decodeAt(fields, offset, numFields) match {
+          case Right(v) => Right(Some(v))
+          case Left(err) => Left(err.withRaw(fields))
+        }
       }
     }
   }
