@@ -1,5 +1,7 @@
 package ceesvee
 
+import scala.collection.immutable.ArraySeq
+
 object CsvReader {
   import CsvParser.parse
 
@@ -58,7 +60,7 @@ object CsvReader {
     header: CsvHeader[T],
     options: Options,
   ): Either[CsvHeader.MissingHeaders, Iterator[Either[CsvHeader.Errors, T]]] = {
-    val records = parse[IndexedSeq](in, options)
+    val records = parse[ArraySeq](in, options)
 
     if (!records.hasNext) {
       Left(CsvHeader.MissingHeaders.from(header.headers))
@@ -81,6 +83,6 @@ object CsvReader {
     in: Iterator[String],
     options: Options,
   )(using D: CsvRecordDecoder[T]): Iterator[Either[CsvRecordDecoder.Errors, T]] = {
-    parse[IndexedSeq](in, options).map(fields => D.decode(fields))
+    parse[ArraySeq](in, options).map(fields => D.decode(fields))
   }
 }
