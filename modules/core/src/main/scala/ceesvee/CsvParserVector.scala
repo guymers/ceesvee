@@ -71,13 +71,13 @@ object CsvParserVector {
           }
 
           val bytes = chunks.next()
-          val (newState, lines) = splitBytes(bytes, state)
-          lines.foreach { line =>
+          val newState = splitBytesInto(bytes, state, toOutput)
+          toOutput.foreach { line =>
             if (line.length > options.maximumLineLength) {
+              toOutput.clear()
               throw Error.LineTooLong(options.maximumLineLength)
             }
           }
-          val _ = toOutput.enqueueAll(lines)
           state = newState
           next()
         }
@@ -123,8 +123,16 @@ object CsvParserVector {
     bytes: Array[Byte],
     state: State,
   )(using f: Factory[Array[Byte], C[Array[Byte]]]): (State, C[Array[Byte]]) = {
-
     val builder = f.newBuilder
+    val newState = splitBytesInto(bytes, state, builder)
+    (newState, builder.result())
+  }
+
+  private def splitBytesInto(
+    bytes: Array[Byte],
+    state: State,
+    out: mutable.Growable[Array[Byte]],
+  ): State = {
     var insideQuote = state.insideQuote
     var prevCarriageReturn = state.prevCarriageReturn
     var sliceStart = 0
@@ -177,7 +185,7 @@ object CsvParserVector {
         }
         val to = if (isPrevCr && !crFromPreviousChunk) sliceTo - 1 else sliceTo
         val slice = arraySlice(bytes, sliceStart, to)
-        val _ = builder += (if (leftover.isEmpty) slice else leftover ++ slice)
+        val _ = out.addOne(if (leftover.isEmpty) slice else leftover ++ slice)
 
         sliceStart = sliceTo + 1
       }
@@ -193,7 +201,7 @@ object CsvParserVector {
       bytes.slice(sliceStart, bytes.length)
     }
 
-    (new State(leftover, insideQuote = insideQuote, prevCarriageReturn = prevCarriageReturn), builder.result())
+    new State(leftover, insideQuote = insideQuote, prevCarriageReturn = prevCarriageReturn)
   }
 
   /**
