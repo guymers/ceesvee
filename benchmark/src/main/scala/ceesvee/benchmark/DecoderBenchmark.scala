@@ -23,7 +23,9 @@ class DecoderBenchmark {
   }
 
   private val univocityProcessor = {
-    new BeanListProcessor(classOf[TestDecodeJavaIndex])
+    val processor = new BeanListProcessor(classOf[TestDecodeJavaIndex])
+    processor.processStarted(univocityEmptyContext)
+    processor
   }
 
   @Benchmark
@@ -43,11 +45,11 @@ object DecoderBenchmark {
   )
   private val rowIndexedSeq = ArraySeq.unsafeWrapArray(row)
 
-  private val univocityEmptyContext = new com.univocity.parsers.common.Context {
+  private val univocityEmptyContext = new com.univocity.parsers.common.ParsingContext {
     override val headers = Array.empty[String]
     override val selectedHeaders = null
     override val extractedFieldIndexes = null
-    override val columnsReordered = true
+    override val columnsReordered = false
     override def indexOf(header: String) = -1
     override def indexOf(header: Enum[?]) = -1
     override val currentColumn = 0
@@ -57,6 +59,16 @@ object DecoderBenchmark {
     override val errorContentLength = 0
     override def toRecord(row: Array[String]): Record = null
     override def recordMetaData(): RecordMetaData = null
+    override val currentLine = 0L
+    override val currentChar = 0L
+    override def skipLines(lines: Long): Unit = ()
+    override val parsedHeaders = Array.empty[String]
+    override val currentParsedContent = ""
+    override val currentParsedContentLength = 0
+    override val fieldContentOnError = ""
+    override val comments = java.util.Collections.emptyMap[java.lang.Long, String]()
+    override val lastComment = null
+    override val lineSeparator = Array('\n')
   }
 
 }
