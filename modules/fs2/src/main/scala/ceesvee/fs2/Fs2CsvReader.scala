@@ -1,6 +1,5 @@
 package ceesvee.fs2
 
-import _root_.fs2.Chunk
 import _root_.fs2.Pipe
 import _root_.fs2.Pull
 import _root_.fs2.RaiseThrowable
@@ -35,38 +34,45 @@ object Fs2CsvReader {
   ): Pipe[F, String, Either[CsvHeader.Errors, T]] = {
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-    def go(
+    def awaitingHeader(
       stream: Stream[F, ArraySeq[String]],
-      decoder: Option[CsvHeader.Decoder[T]],
     ): Pull[F, Either[CsvHeader.Errors, T], Unit] =
       stream.pull.uncons.flatMap {
-
         case None =>
-          if (decoder.isEmpty) {
-            Pull.raiseError[F](CsvHeader.MissingHeaders.from(header.headers))
-          } else {
-            Pull.output(Chunk.empty)
-          }
+          Pull.raiseError[F](CsvHeader.MissingHeaders.from(header.headers))
 
-        case Some((chunk, stream)) =>
-          decoder.map(d => Right((chunk, d))).orElse {
-            chunk.head.map { headerFields =>
-              header.create(headerFields).map { decoder =>
-                (chunk.drop(1), decoder)
+        case Some((chunk, tail)) =>
+          chunk.head match {
+            case None =>
+              awaitingHeader(tail)
+            case Some(headerFields) =>
+              header.create(headerFields) match {
+                case Left(e) =>
+                  Pull.raiseError[F](e)
+                case Right(decoder) =>
+                  val records = chunk.drop(1)
+                  val emit = if (records.isEmpty) Pull.done else Pull.output(records.map(decoder.decode(_)))
+                  emit >> decoding(tail, decoder)
               }
-            }
-          } match {
-            case None => go(stream, decoder)
-            case Some(Left(e)) => Pull.raiseError[F](e)
-            case Some(Right((records, decoder))) =>
-              Pull.output(records.map(decoder.decode(_))) >> go(stream, Some(decoder))
           }
+      }
+
+    @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+    def decoding(
+      stream: Stream[F, ArraySeq[String]],
+      decoder: CsvHeader.Decoder[T],
+    ): Pull[F, Either[CsvHeader.Errors, T], Unit] =
+      stream.pull.uncons.flatMap {
+        case None =>
+          Pull.done
+        case Some((chunk, tail)) =>
+          Pull.output(chunk.map(decoder.decode(_))) >> decoding(tail, decoder)
       }
 
     s => {
       val _s = s.through(parse(options))
 
-      Stream.suspend(go(_s, None).stream)
+      Stream.suspend(awaitingHeader(_s).stream)
     }
   }
 

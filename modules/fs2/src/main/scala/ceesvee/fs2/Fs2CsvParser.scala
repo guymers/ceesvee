@@ -67,7 +67,7 @@ object Fs2CsvParser {
           if (state.leftover.length > options.maximumLineLength) {
             Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
           } else if (state.leftover.isEmpty) {
-            Pull.output(Chunk.empty)
+            Pull.done
           } else {
             Pull.output1(state.leftover)
           }
