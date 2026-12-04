@@ -93,21 +93,15 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
   given zonedDateTime: CsvFieldDecoder[ZonedDateTime] =
     instanceDateTimeParse("date time with timezone", "2021-12-03T10:15:30+01:00[Europe/Paris]")(ZonedDateTime.parse(_))
 
-  private val DateTimeParseSpecificExceptionPrefix = "^Text '.*' could not be parsed: (.*)".r
-  private val DateTimeParseExceptionPrefix = "^Text '.*' could not be parsed(.*)".r
-
   private def instanceDateTimeParse[T](typeName: String, example: String)(parse: String => T): CsvFieldDecoder[T] =
     instance { str =>
       try {
         Right(parse(str))
       } catch {
         case e: DateTimeParseException =>
-          val reason = e.getMessage match {
-            case DateTimeParseSpecificExceptionPrefix(msg) => msg
-            case DateTimeParseExceptionPrefix(_) => s"invalid $typeName, expected a value such as $example"
-            case msg => msg
-          }
-
+          val reason = Option(e.getCause)
+            .flatMap(c => Option(c.getMessage))
+            .getOrElse(s"invalid $typeName, expected a value such as $example")
           Left(Error(str, reason))
       }
     }
@@ -116,7 +110,7 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     try {
       Right(ZoneId.of(str))
     } catch {
-      case e: DateTimeException => Left(Error(str, e.getMessage))
+      case e: DateTimeException => Left(Error(str, Option(e.getMessage).getOrElse("invalid zone id")))
     }
   }
 
@@ -127,7 +121,7 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     try {
       Right(parse(str))
     } catch {
-      case e: IllegalArgumentException => Left(Error(str, e.getMessage))
+      case e: IllegalArgumentException => Left(Error(str, Option(e.getMessage).getOrElse("invalid value")))
     }
   }
 }

@@ -31,6 +31,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           assertGolden(c)
         }
       },
+      test("empty") {
+        val result = CsvFieldDecoder[Char].decode("")
+        assertTrue(result == Left(Error("", "invalid character value, expected a single character")))
+      },
       test("invalid") {
         val result = CsvFieldDecoder[Char].decode("ab")
         assertTrue(result == Left(Error("ab", "invalid character value, expected a single character")))
@@ -42,13 +46,17 @@ object CsvFieldSpec extends ZIOSpecDefault {
         "t" -> true,
         "true" -> true,
         "TRUE" -> true,
+        "TrUe" -> true,
         "yes" -> true,
+        "Yes" -> true,
         "y" -> true,
         // false
         "f" -> false,
+        "F" -> false,
         "false" -> false,
         "FALSE" -> false,
         "no" -> false,
+        "No" -> false,
         "n" -> false,
       )
 
@@ -67,8 +75,15 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(b)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[Boolean].decode("")
+          assertTrue(result == Left(Error(
+            "",
+            "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'",
+          )))
+        },
         test("invalid") {
-          check(Gen.string.filter(s => !valid.contains(s))) { s =>
+          check(Gen.string.filter(s => !valid.keys.exists(_.equalsIgnoreCase(s)))) { s =>
             val result = CsvFieldDecoder[Boolean].decode(s)
             assertTrue(result == Left(Error(
               s,
@@ -79,11 +94,30 @@ object CsvFieldSpec extends ZIOSpecDefault {
       )
     }*),
     suite("numbers")(
+      suite("byte")(
+        test("valid") {
+          check(Gen.byte) { b =>
+            assertGolden(b)
+          }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Byte].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value")))
+        },
+        test("invalid") {
+          val result = CsvFieldDecoder[Byte].decode("128")
+          assertTrue(result == Left(Error("128", "invalid numeric value")))
+        },
+      ),
       suite("short")(
         test("valid") {
           check(Gen.short) { s =>
             assertGolden(s)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Short].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required short")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[Short].decode("32768")
@@ -96,6 +130,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(i)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[Int].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required int")))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[Int].decode("123.45")
           assertTrue(result == Left(Error("123.45", "invalid numeric value, required int")))
@@ -106,6 +144,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.long) { l =>
             assertGolden(l)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Long].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required long")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[Long].decode("123.45")
@@ -118,6 +160,17 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(f)
           }
         },
+        test("special values") {
+          assertTrue(
+            CsvFieldDecoder[Float].decode("Infinity") == Right(Float.PositiveInfinity),
+            CsvFieldDecoder[Float].decode("-Infinity") == Right(Float.NegativeInfinity),
+            CsvFieldDecoder[Float].decode("NaN").exists(_.isNaN),
+          )
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Float].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required float")))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[Float].decode("_123.45")
           assertTrue(result == Left(Error("_123.45", "invalid numeric value, required float")))
@@ -128,6 +181,17 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.double) { d =>
             assertGolden(d)
           }
+        },
+        test("special values") {
+          assertTrue(
+            CsvFieldDecoder[Double].decode("Infinity") == Right(Double.PositiveInfinity),
+            CsvFieldDecoder[Double].decode("-Infinity") == Right(Double.NegativeInfinity),
+            CsvFieldDecoder[Double].decode("NaN").exists(_.isNaN),
+          )
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Double].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required double")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[Double].decode("_123.45")
@@ -140,6 +204,13 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(i)
           }
         },
+        test("large") {
+          assertGolden(BigInt("9" * 50))
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[BigInt].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required big int")))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[BigInt].decode("_123")
           assertTrue(result == Left(Error("_123", "invalid numeric value, required big int")))
@@ -150,6 +221,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.bigDecimal(Double.MinValue, Double.MaxValue)) { d =>
             assertGolden(d)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[BigDecimal].decode("")
+          assertTrue(result == Left(Error("", "invalid numeric value, required big decimal")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[BigDecimal].decode("_123.45")
@@ -164,11 +239,22 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(date)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[LocalDate].decode("")
+          assertTrue(result == Left(Error("", "invalid date, expected a value such as 2021-12-03")))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[LocalDate].decode("2000-00-01")
           assertTrue(result == Left(Error(
             "2000-00-01",
             "Invalid value for MonthOfYear (valid values 1 - 12): 0",
+          )))
+        },
+        test("multiline invalid") {
+          val result = CsvFieldDecoder[LocalDate].decode("2000-01-01\nbad")
+          assertTrue(result == Left(Error(
+            "2000-01-01\nbad",
+            "invalid date, expected a value such as 2021-12-03",
           )))
         },
       ),
@@ -177,6 +263,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.localDateTime) { dateTime =>
             assertGolden(dateTime)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[LocalDateTime].decode("")
+          assertTrue(result == Left(Error("", "invalid date time, expected a value such as 2021-12-03T10:15:30")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[LocalDateTime].decode("2000-01-01T00:00:99")
@@ -192,6 +282,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(time)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[LocalTime].decode("")
+          assertTrue(result == Left(Error("", "invalid time, expected a value such as 10:15:30")))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[LocalTime].decode("25:00:00")
           assertTrue(result == Left(Error(
@@ -205,6 +299,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.instant) { instant =>
             assertGolden(instant)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[Instant].decode("")
+          assertTrue(result == Left(Error("", "invalid instant, expected a value such as 2021-12-03T10:15:30.00Z")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[Instant].decode("2000-01-01T00:99:00Z")
@@ -220,6 +318,13 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(dateTime)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[OffsetDateTime].decode("")
+          assertTrue(result == Left(Error(
+            "",
+            "invalid date time with offset, expected a value such as 2021-12-03T10:15:30+01:00",
+          )))
+        },
         test("invalid") {
           val result = CsvFieldDecoder[OffsetDateTime].decode("2000-01-01T00:00:00+50:00")
           assertTrue(result.isLeft) // msg differs between Java versions
@@ -230,6 +335,13 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.zonedDateTime) { dateTime =>
             assertGolden(dateTime)
           }
+        },
+        test("empty") {
+          val result = CsvFieldDecoder[ZonedDateTime].decode("")
+          assertTrue(result == Left(Error(
+            "",
+            "invalid date time with timezone, expected a value such as 2021-12-03T10:15:30+01:00[Europe/Paris]",
+          )))
         },
         test("invalid") {
           val result = CsvFieldDecoder[ZonedDateTime].decode("2000-01-01T00:00:00+00:00[TimeZone]")
@@ -245,6 +357,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
             assertGolden(id)
           }
         },
+        test("empty") {
+          val result = CsvFieldDecoder[ZoneId].decode("")
+          assertTrue(result.isLeft)
+        },
         test("invalid") {
           val result = CsvFieldDecoder[ZoneId].decode("A/B")
           assertTrue(result == Left(Error("A/B", "Unknown time-zone ID: A/B")))
@@ -256,6 +372,10 @@ object CsvFieldSpec extends ZIOSpecDefault {
         check(Gen.uuid) { uuid =>
           assertGolden(uuid)
         }
+      },
+      test("empty") {
+        val result = CsvFieldDecoder[UUID].decode("")
+        assertTrue(result.isLeft)
       },
       test("invalid") {
         val result = CsvFieldDecoder[UUID].decode("3dd8b0fc-2a20-4e4d-8c41-f0042845fa9z")
@@ -279,6 +399,21 @@ object CsvFieldSpec extends ZIOSpecDefault {
           "https:\\example.com",
           "Illegal character in opaque part at index 6: https:\\example.com",
         )))
+      },
+    ),
+    suite("combinators")(
+      test("map, emap, eemap, contramap") {
+        val mapped = CsvFieldDecoder[Int].map(_ * 2)
+        val emapped = CsvFieldDecoder[Int].emap(i => if (i > 0) Right(i) else Left("must be positive"))
+        val eemapped = CsvFieldDecoder[Int].eemap(i => if (i > 0) Right(i) else Left(Error(i.toString, "non-positive")))
+        val encoder = CsvFieldEncoder[Int].contramap[String](_.length)
+
+        assertTrue(mapped.decode("21") == Right(42)) &&
+        assertTrue(emapped.decode("5") == Right(5)) &&
+        assertTrue(emapped.decode("-1") == Left(Error("-1", "must be positive"))) &&
+        assertTrue(eemapped.decode("5") == Right(5)) &&
+        assertTrue(eemapped.decode("0") == Left(Error("0", "non-positive"))) &&
+        assertTrue(encoder.encode("hello") == "5")
       },
     ),
   )
