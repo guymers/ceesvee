@@ -29,7 +29,8 @@ object ZioCsvParserVector {
     options: CsvParser.Options,
   )(using ZIOTrace): ZPipeline[Any, Error, Byte, Chunk[String]] = {
     val withoutIgnoredLines = if (CsvParser.canIgnoreLines(options)) {
-      ZPipeline.filter[Array[Byte]](bytes => !CsvParser.ignoreLine(new String(bytes, StandardCharsets.UTF_8), options))
+      val predicate = CsvParserVector.ignoreLinePredicate(options)
+      ZPipeline.filter[Array[Byte]](bytes => !predicate(bytes))
     } else {
       ZPipeline.identity[Array[Byte]]
     }
@@ -81,7 +82,8 @@ object ZioCsvParserVector {
             case (s, false) if s.pendingLineLength > maxLineLength =>
               (Left(Error.LineTooLong(maxLineLength)), (s, true))
             case (s, false) =>
-              val (newState, lines, exceeded) = splitBytesWithLimit[Chunk](bytes.toArray, s, maxLineLength)
+              val (newState, lines, exceeded) =
+                splitBytesWithLimit[Chunk](bytes.toArray, s, maxLineLength, cloneBytes = false)
               if (exceeded && lines.isEmpty) {
                 (Left(Error.LineTooLong(maxLineLength)), (newState, true))
               } else {

@@ -2,7 +2,6 @@ package ceesvee
 
 import java.nio.charset.StandardCharsets
 import jdk.incubator.vector.ByteVector
-import jdk.incubator.vector.VectorMask
 import scala.annotation.tailrec
 import scala.collection.Factory
 import scala.collection.mutable
@@ -28,11 +27,59 @@ object CsvParserVector {
   )(using f: Factory[String, C[String]]): Iterator[C[String]] = {
     val lines = splitLines(in, options)
     val withoutIgnoredLines = if (CsvParser.canIgnoreLines(options)) {
-      lines.filter(bytes => !CsvParser.ignoreLine(new String(bytes, Utf8), options))
+      val predicate = ignoreLinePredicate(options)
+      lines.filter(bytes => !predicate(bytes))
     } else {
       lines
     }
     withoutIgnoredLines.map(parseLine(_, options))
+  }
+
+  private[ceesvee] def ignoreLinePredicate(options: Options): Array[Byte] => Boolean = {
+    val trim = options.trim
+    val trimStart = trim == Options.Trim.True || trim == Options.Trim.Start
+    val trimEnd = trim == Options.Trim.True || trim == Options.Trim.End
+    val skipBlankRows = options.skipBlankRows
+    val prefixBytes = options.commentPrefix.filter(_.nonEmpty).map(_.getBytes(Utf8))
+
+    bytes => {
+      val len = bytes.length
+      var s = 0
+      if (trimStart) {
+        while (s < len && bytes(s) >= 0 && Character.isWhitespace(bytes(s).toInt)) s += 1
+      }
+      var e = len
+      if (trimEnd) {
+        while (e > s && bytes(e - 1) >= 0 && Character.isWhitespace(bytes(e - 1).toInt)) e -= 1
+      }
+
+      if (s < e && bytes(s) < 0 && (trimStart || trimEnd)) {
+        CsvParser.ignoreLine(new String(bytes, Utf8), options)
+      } else if (s == e) {
+        skipBlankRows
+      } else {
+        prefixBytes match {
+          case Some(prefix) =>
+            if (e - s < prefix.length) {
+              false
+            } else {
+              var idx = 0
+              var matches = true
+              while (idx < prefix.length && matches) {
+                if (bytes(s + idx) != prefix(idx)) matches = false
+                idx += 1
+              }
+              if (matches && trimEnd && bytes(e - 1) < 0) {
+                CsvParser.ignoreLine(new String(bytes, Utf8), options)
+              } else {
+                matches
+              }
+            }
+          case None =>
+            false
+        }
+      }
+    }
   }
 
   /**
@@ -80,7 +127,7 @@ object CsvParserVector {
           }
 
           val bytes = chunks.next()
-          state = splitBytesInto(bytes, state, toOutput)
+          state = splitBytesInto(bytes, state, toOutput, cloneBytes = true)
           next()
         }
       }
@@ -126,7 +173,7 @@ object CsvParserVector {
     state: State,
   )(using f: Factory[Array[Byte], C[Array[Byte]]]): (State, C[Array[Byte]]) = {
     val builder = f.newBuilder
-    val newState = splitBytesInto(bytes, state, builder)
+    val newState = splitBytesInto(bytes, state, builder, cloneBytes = true)
     (newState, builder.result())
   }
 
@@ -134,6 +181,7 @@ object CsvParserVector {
     bytes: Array[Byte],
     state: State,
     maxLineLength: Int,
+    cloneBytes: Boolean,
   )(using f: Factory[Array[Byte], C[Array[Byte]]]): (State, C[Array[Byte]], Boolean) = {
     val builder = f.newBuilder
     var exceeded = false
@@ -151,7 +199,7 @@ object CsvParserVector {
       override def clear(): Unit = ()
       override def knownSize: Int = -1
     }
-    val newState = splitBytesInto(bytes, state, checkedOut)
+    val newState = splitBytesInto(bytes, state, checkedOut, cloneBytes)
     (newState, builder.result(), exceeded)
   }
 
@@ -159,76 +207,116 @@ object CsvParserVector {
     bytes: Array[Byte],
     state: State,
     out: mutable.Growable[Array[Byte]],
+    cloneBytes: Boolean,
   ): State = {
     var insideQuote = state.insideQuote
     var prevCarriageReturn = state.prevCarriageReturn
     var sliceStart = 0
 
+    val speciesLen = ByteVectorSpecies.length
     val loopBound = ByteVectorSpecies.loopBound(bytes.length)
+    val lastLaneBit = 1L << (speciesLen - 1)
 
     var i = 0
-    while (i < bytes.length) {
-      val vector = if (i >= loopBound) {
-        val m = ByteVectorSpecies.indexInRange(i, bytes.length)
-        ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
-      } else {
-        ByteVector.fromArray(ByteVectorSpecies, bytes, i)
-      }
+    while (i < loopBound) {
+      val vector = ByteVector.fromArray(ByteVectorSpecies, bytes, i)
 
-      val quotes = vector.eq(Quote)
-      val quoteMask = VectorMask.fromLong(vector.species(), setAllBitsBetweenQuotes(quotes.toLong, insideQuote))
-      insideQuote = (quotes.trueCount() + (if (insideQuote) 1 else 0)) % 2 == 1
+      val quotesLong = vector.eq(Quote).toLong
+      val parity = prefixXor(quotesLong)
+      val insideAfter = if (insideQuote) ~parity else parity
+      val outsideQuotes = ~(insideAfter | quotesLong)
+      insideQuote = insideAfter < 0L
 
-      val crChars = vector.eq(CarriageReturn)
-      val crIgnoringWithinQuotes = crChars.andNot(crChars.and(quoteMask))
-      val nlChars = vector.eq(NewLine)
-      val nlIgnoringWithinQuotes = nlChars.andNot(nlChars.and(quoteMask))
+      val crBits = vector.eq(CarriageReturn).toLong & outsideQuotes
+      var nlBits = vector.eq(NewLine).toLong & outsideQuotes
 
-      /* \ = \r, | = \n
-          a\|b\c|"d\|e"|f
-          000000010000100 = quoteChars
-          000000011111100 = quoteMask
-          010010000100000 = crChars
-          010010000000000 = crIgnoringWithinQuotes
-          001000100010010 = nlChars
-          001000100000010 = nlIgnoringWithinQuotes
-       */
+      while (nlBits != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(nlBits)
+        nlBits = nlBits & (nlBits - 1L)
 
-      var nlIgnoringWithinQuotesBitSet = nlIgnoringWithinQuotes.toLong
-      while (java.lang.Long.bitCount(nlIgnoringWithinQuotesBitSet) > 0) {
-        val r = java.lang.Long.numberOfTrailingZeros(nlIgnoringWithinQuotesBitSet)
-        nlIgnoringWithinQuotesBitSet = nlIgnoringWithinQuotesBitSet ^ java.lang.Long.lowestOneBit(nlIgnoringWithinQuotesBitSet)
-
-        val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && crIgnoringWithinQuotes.laneIsSet(r - 1))
-
+        val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && (crBits & (1L << (r - 1))) != 0L)
         val sliceTo = i + r
-        val crFromPreviousChunk = i == 0 && r == 0 && isPrevCr
-        val leftover = if (sliceStart == 0) {
-          if (crFromPreviousChunk && state.leftover.nonEmpty) {
-            state.leftover.slice(0, state.leftover.length - 1)
-          } else state.leftover
-        } else {
-          Array.emptyByteArray
-        }
-        val to = if (isPrevCr && !crFromPreviousChunk) sliceTo - 1 else sliceTo
-        val slice = arraySlice(bytes, sliceStart, to)
-        val _ = out.addOne(if (leftover.isEmpty) slice else leftover ++ slice)
-
+        emitLine(bytes, sliceStart, sliceTo, isPrevCr, i == 0 && r == 0, state.leftover, out)
         sliceStart = sliceTo + 1
       }
 
-      val vectorLength = Math.min(ByteVectorSpecies.length, bytes.length - i)
-      prevCarriageReturn = crIgnoringWithinQuotes.laneIsSet(vectorLength - 1)
-      i = i + ByteVectorSpecies.length
+      prevCarriageReturn = (crBits & lastLaneBit) != 0L
+      i += speciesLen
     }
 
-    val leftover = if (sliceStart == 0) {
-      if (state.leftover.isEmpty) bytes.clone() else state.leftover ++ bytes
-    } else {
-      bytes.slice(sliceStart, bytes.length)
+    if (i < bytes.length) {
+      val m = ByteVectorSpecies.indexInRange(i, bytes.length)
+      val vector = ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
+
+      val quotesLong = vector.eq(Quote).toLong
+      val parity = prefixXor(quotesLong)
+      val insideAfter = if (insideQuote) ~parity else parity
+      val outsideQuotes = ~(insideAfter | quotesLong)
+      insideQuote = insideAfter < 0L
+
+      val crBits = vector.eq(CarriageReturn).toLong & outsideQuotes
+      var nlBits = vector.eq(NewLine).toLong & outsideQuotes
+
+      while (nlBits != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(nlBits)
+        nlBits = nlBits & (nlBits - 1L)
+
+        val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && (crBits & (1L << (r - 1))) != 0L)
+        val sliceTo = i + r
+        emitLine(bytes, sliceStart, sliceTo, isPrevCr, i == 0 && r == 0, state.leftover, out)
+        sliceStart = sliceTo + 1
+      }
+
+      prevCarriageReturn = (crBits & (1L << (bytes.length - i - 1))) != 0L
     }
+
+    val leftover =
+      if (sliceStart == 0) {
+        if (state.leftover.isEmpty) {
+          if (cloneBytes) bytes.clone() else bytes
+        } else if (bytes.isEmpty) {
+          state.leftover
+        } else {
+          val dest = Array.ofDim[Byte](state.leftover.length + bytes.length)
+          System.arraycopy(state.leftover, 0, dest, 0, state.leftover.length)
+          System.arraycopy(bytes, 0, dest, state.leftover.length, bytes.length)
+          dest
+        }
+      } else {
+        arraySlice(bytes, sliceStart, bytes.length)
+      }
 
     new State(leftover, insideQuote = insideQuote, prevCarriageReturn = prevCarriageReturn)
+  }
+
+  private def emitLine(
+    bytes: Array[Byte],
+    sliceStart: Int,
+    sliceTo: Int,
+    isPrevCr: Boolean,
+    atChunkStart: Boolean,
+    stateLeftover: Array[Byte],
+    out: mutable.Growable[Array[Byte]],
+  ): Unit = {
+    val crFromPreviousChunk = atChunkStart && isPrevCr
+    val to = if (isPrevCr && !crFromPreviousChunk) sliceTo - 1 else sliceTo
+    val sliceLen = to - sliceStart
+    val line =
+      if (sliceStart == 0 && stateLeftover.nonEmpty) {
+        val leftoverLen = if (crFromPreviousChunk) stateLeftover.length - 1 else stateLeftover.length
+        val totalLen = leftoverLen + Math.max(0, sliceLen)
+        if (totalLen == 0) {
+          Array.emptyByteArray
+        } else {
+          val dest = Array.ofDim[Byte](totalLen)
+          if (leftoverLen > 0) System.arraycopy(stateLeftover, 0, dest, 0, leftoverLen)
+          if (sliceLen > 0) System.arraycopy(bytes, sliceStart, dest, leftoverLen, sliceLen)
+          dest
+        }
+      } else {
+        arraySlice(bytes, sliceStart, to)
+      }
+    val _ = out.addOne(line)
   }
 
   /**
@@ -242,58 +330,86 @@ object CsvParserVector {
     val builder = f.newBuilder
     var insideQuote = false
     var sliceStart = 0
+    var fieldQuotes = 0
     val delimiter = options.delimiter match {
       case Options.Delimiter.Comma => Comma
       case Options.Delimiter.Tab => Tab
     }
 
+    val speciesLen = ByteVectorSpecies.length
     val loopBound = ByteVectorSpecies.loopBound(bytes.length)
 
     var i = 0
-    while (i < bytes.length) {
-      val vector = if (i >= loopBound) {
-        val m = ByteVectorSpecies.indexInRange(i, bytes.length)
-        ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
-      } else {
-        ByteVector.fromArray(ByteVectorSpecies, bytes, i)
-      }
+    while (i < loopBound) {
+      val vector = ByteVector.fromArray(ByteVectorSpecies, bytes, i)
 
-      val quotes = vector.eq(Quote)
-      val quoteMask = VectorMask.fromLong(vector.species(), setAllBitsBetweenQuotes(quotes.toLong, insideQuote))
-      insideQuote = (quotes.trueCount() + (if (insideQuote) 1 else 0)) % 2 == 1
+      val quotesLong = vector.eq(Quote).toLong
+      val parity = prefixXor(quotesLong)
+      val insideAfter = if (insideQuote) ~parity else parity
+      val outsideQuotes = ~(insideAfter | quotesLong)
+      insideQuote = insideAfter < 0L
 
-      val delimiterChars = vector.eq(delimiter)
-      val delimiterIgnoringWithinQuotes = delimiterChars.andNot(delimiterChars.and(quoteMask))
+      var delimBits = vector.eq(delimiter).toLong & outsideQuotes
+      var prevMaskEnd = 0
 
-      /*
-          a,"b""c","d,e","",f
-          0010110101000101100 = quoteChars
-          0100000010010010010 = commaChars
-          0100000010000010010 = commaIgnoringWithinQuotes
-       */
+      while (delimBits != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(delimBits)
+        delimBits = delimBits & (delimBits - 1L)
 
-      var delimiterIgnoringWithinQuotesBitSet = delimiterIgnoringWithinQuotes.toLong
-      while (java.lang.Long.bitCount(delimiterIgnoringWithinQuotesBitSet) > 0) {
-        val r = java.lang.Long.numberOfTrailingZeros(delimiterIgnoringWithinQuotesBitSet)
-        delimiterIgnoringWithinQuotesBitSet =
-          delimiterIgnoringWithinQuotesBitSet ^ java.lang.Long.lowestOneBit(delimiterIgnoringWithinQuotesBitSet)
-
+        val quotesInSlice =
+          if (quotesLong == 0L) 0
+          else java.lang.Long.bitCount(quotesLong & (((1L << r) - 1L) & (-1L << prevMaskEnd)))
         val sliceTo = i + r
-        val str = handleField(bytes, sliceStart, sliceTo, options)
-        val _ = builder += str
+        val _ = builder += handleField(bytes, sliceStart, sliceTo, fieldQuotes + quotesInSlice, options)
         sliceStart = sliceTo + 1
+        fieldQuotes = 0
+        prevMaskEnd = r + 1
       }
 
-      i = i + ByteVectorSpecies.length
+      if (quotesLong != 0L && prevMaskEnd < 64) {
+        fieldQuotes += java.lang.Long.bitCount(quotesLong & (-1L << prevMaskEnd))
+      }
+
+      i += speciesLen
     }
 
-    val str = handleField(bytes, sliceStart, bytes.length, options)
-    val _ = builder += str
+    if (i < bytes.length) {
+      val m = ByteVectorSpecies.indexInRange(i, bytes.length)
+      val vector = ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
+
+      val quotesLong = vector.eq(Quote).toLong
+      val parity = prefixXor(quotesLong)
+      val insideAfter = if (insideQuote) ~parity else parity
+      val outsideQuotes = ~(insideAfter | quotesLong)
+
+      var delimBits = vector.eq(delimiter).toLong & outsideQuotes
+      var prevMaskEnd = 0
+
+      while (delimBits != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(delimBits)
+        delimBits = delimBits & (delimBits - 1L)
+
+        val quotesInSlice =
+          if (quotesLong == 0L) 0
+          else java.lang.Long.bitCount(quotesLong & (((1L << r) - 1L) & (-1L << prevMaskEnd)))
+        val sliceTo = i + r
+        val _ = builder += handleField(bytes, sliceStart, sliceTo, fieldQuotes + quotesInSlice, options)
+        sliceStart = sliceTo + 1
+        fieldQuotes = 0
+        prevMaskEnd = r + 1
+      }
+
+      if (quotesLong != 0L && prevMaskEnd < 64) {
+        fieldQuotes += java.lang.Long.bitCount(quotesLong & (-1L << prevMaskEnd))
+      }
+    }
+
+    val _ = builder += handleField(bytes, sliceStart, bytes.length, fieldQuotes, options)
 
     builder.result()
   }
 
-  private def handleField(bytes: Array[Byte], from: Int, until: Int, options: Options): String = {
+  private def handleField(bytes: Array[Byte], from: Int, until: Int, quoteCount: Int, options: Options): String = {
     if (from >= until) {
       ""
     } else {
@@ -304,11 +420,13 @@ object CsvParserVector {
 
       if (ts < te && (bytes(ts) < 0 || bytes(te - 1) < 0)) {
         CsvParser.trimStringAndUnescape(options, new String(bytes, from, until - from, Utf8))
-      } else if (te - ts >= 2 && bytes(ts) == Quote && bytes(te - 1) == Quote) {
+      } else if (quoteCount > 0 && te - ts >= 2 && bytes(ts) == Quote && bytes(te - 1) == Quote) {
         val innerStart = ts + 1
         val innerEnd = te - 1
         if (innerStart == innerEnd) {
           ""
+        } else if (quoteCount == 2) {
+          new String(bytes, innerStart, innerEnd - innerStart, Utf8)
         } else {
           new String(bytes, innerStart, innerEnd - innerStart, Utf8).replace("\"\"", "\"")
         }
@@ -323,7 +441,7 @@ object CsvParserVector {
     }
   }
 
-  private def setAllBitsBetweenQuotes(quotes: Long, startsInsideQuote: Boolean) = {
+  private def prefixXor(quotes: Long): Long = {
     var parity = quotes
     parity = parity ^ (parity << 1)
     parity = parity ^ (parity << 2)
@@ -331,7 +449,7 @@ object CsvParserVector {
     parity = parity ^ (parity << 8)
     parity = parity ^ (parity << 16)
     parity = parity ^ (parity << 32)
-    (if (startsInsideQuote) ~parity else parity) | quotes
+    parity
   }
 
   private def arraySlice(src: Array[Byte], from: Int, to: Int) = {
