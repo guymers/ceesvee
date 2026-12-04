@@ -7,6 +7,8 @@ import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 import zio.test.check
 
+import scala.util.Try
+
 object CsvParserSpec extends ZIOSpecDefault
   with CsvParserParserSuite
   with CsvSplitStringsSuite[CsvParser.State]
@@ -56,6 +58,12 @@ object CsvParserSpec extends ZIOSpecDefault
         assertTrue(result.swap.exists(_.isInstanceOf[NoSuchElementException]))
       }
     },
+    test("emits valid line before failing on oversized terminated line in same chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val it = CsvParser.parse[List](Iterator("a,b\nabcd\ne,f"), options)
+      assertTrue(it.next() == List("a", "b")) &&
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3)))
+    },
   )
 
   private val splitStringsStateSuite = suite("splitStrings state")(
@@ -69,6 +77,29 @@ object CsvParserSpec extends ZIOSpecDefault
       assertTrue(state.insideQuoteIndex == -1) &&
       assertTrue(nearMinLines == List("a,b", "c,d")) &&
       assertTrue(nearMinState.insideQuoteIndex == -1)
+    },
+    test("handles empty leftover with previousCarriageReturn set") {
+      val (state, lines) = CsvParser.splitStrings(
+        List("a,b\n"),
+        CsvParser.State(leftover = "", insideQuoteIndex = -1, previousCarriageReturn = true),
+      )
+      assertTrue(lines == List("a,b")) &&
+      assertTrue(state.leftover == "")
+    },
+    test("negative maximumLineLength is rejected") {
+      assertTrue(Try(CsvParser.Options.Defaults.copy(maximumLineLength = -1)).failed.toOption.exists(
+        _.isInstanceOf[IllegalArgumentException],
+      )) &&
+      assertTrue(Try(CsvReader.Options.Defaults.copy(maximumLineLength = -1)).failed.toOption.exists(
+        _.isInstanceOf[IllegalArgumentException],
+      ))
+    },
+    test("splitStringsWithLimit stops early on multi-string chunk exceeding limit") {
+      val strings = List.fill(1000)("ab")
+      val (state, lines, exceeded) = CsvParser.splitStringsWithLimit(strings, CsvParser.State.initial, maxLineLength = 3)
+      assertTrue(exceeded) &&
+      assertTrue(lines.isEmpty) &&
+      assertTrue(state.leftover.length == 4)
     },
   )
 

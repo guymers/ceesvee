@@ -26,6 +26,20 @@ object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
           assertTrue(result == List(List("a", "b")))
         }
     },
+    test("emits valid lines before failing on oversized terminated line in same chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      Stream
+        .emit("a,b\nabcd\ne,f")
+        .covary[Task]
+        .through(Fs2CsvParser.parse(options))
+        .take(1)
+        .map(_.toList)
+        .compile
+        .toList
+        .map { result =>
+          assertTrue(result == List(List("a", "b")))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

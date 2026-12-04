@@ -6,6 +6,7 @@ import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
 import java.nio.charset.StandardCharsets
+import scala.util.Try
 
 object CsvParserVectorSpec extends ZIOSpecDefault
   with CsvParserParserSuite
@@ -46,6 +47,12 @@ object CsvParserVectorSpec extends ZIOSpecDefault
       ZIO.attempt(it.next()).either.map { result =>
         assertTrue(result.swap.exists(_.isInstanceOf[NoSuchElementException]))
       }
+    },
+    test("emits valid line before failing on oversized terminated line in same chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val it = CsvParserVector.parse[List](Iterator("a,b\nabcd\ne,f".getBytes(charset)), options)
+      assertTrue(it.next() == List("a", "b")) &&
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3)))
     },
   )
 

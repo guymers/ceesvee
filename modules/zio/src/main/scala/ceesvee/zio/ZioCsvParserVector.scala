@@ -14,7 +14,7 @@ object ZioCsvParserVector {
   import CsvParser.Error
   import CsvParserVector.State
   import CsvParserVector.parseLine
-  import CsvParserVector.splitBytes
+  import CsvParserVector.splitBytesWithLimit
 
   /**
    * Turns a stream of bytes into a stream of CSV records.
@@ -58,28 +58,36 @@ object ZioCsvParserVector {
   )(using ZIOTrace) = ZPipeline.fromPush {
     val maxLineLength = options.maximumLineLength
 
-    Ref.make(State.initial).map { stateRef => (chunk: Option[Chunk[Byte]]) =>
-      (chunk match {
+    Ref.make((State.initial, false)).map { stateRef => (chunk: Option[Chunk[Byte]]) =>
+      chunk match {
         case None =>
-          stateRef.getAndSet(State.initial).map { s =>
-            if (s.leftover.isEmpty) Chunk.empty else Chunk(s.leftover)
+          stateRef.getAndSet((State.initial, false)).flatMap {
+            case (_, true) =>
+              ZIO.fail(Error.LineTooLong(maxLineLength))
+            case (s, false) =>
+              if (s.leftover.length > maxLineLength) {
+                ZIO.fail(Error.LineTooLong(maxLineLength))
+              } else if (s.leftover.isEmpty) {
+                ZIO.succeed(Chunk.empty)
+              } else {
+                ZIO.succeed(Chunk(s.leftover))
+              }
           }
 
         case Some(bytes) =>
-          stateRef.get.flatMap { s =>
-            if (s.pendingLineLength > maxLineLength) {
-              ZIO.fail(Error.LineTooLong(maxLineLength))
-            } else {
-              stateRef.modify(splitBytes[Chunk](bytes.toArray, _).swap)
-            }
-          }
-
-      }).flatMap { lines =>
-        if (lines.exists(_.length > maxLineLength)) {
-          ZIO.fail(Error.LineTooLong(maxLineLength))
-        } else {
-          ZIO.succeed(lines)
-        }
+          stateRef.modify {
+            case (s, true) =>
+              (Left(Error.LineTooLong(maxLineLength)), (s, true))
+            case (s, false) if s.pendingLineLength > maxLineLength =>
+              (Left(Error.LineTooLong(maxLineLength)), (s, true))
+            case (s, false) =>
+              val (newState, lines, exceeded) = splitBytesWithLimit[Chunk](bytes.toArray, s, maxLineLength)
+              if (exceeded && lines.isEmpty) {
+                (Left(Error.LineTooLong(maxLineLength)), (newState, true))
+              } else {
+                (Right(lines), (newState, exceeded))
+              }
+          }.flatMap(ZIO.fromEither(_))
       }
     }
   }

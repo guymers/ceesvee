@@ -53,11 +53,19 @@ object CsvParserVector {
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
-        toOutput.dequeue()
+        val line = toOutput.dequeue()
+        if (line.length > options.maximumLineLength) {
+          toOutput.clear()
+          state = State.initial
+          throw Error.LineTooLong(options.maximumLineLength)
+        } else {
+          line
+        }
       } else {
         val leftover = state.leftover
         if (!chunks.hasNext) {
           if (leftover.length > options.maximumLineLength) {
+            state = State.initial
             throw Error.LineTooLong(options.maximumLineLength)
           } else if (leftover.nonEmpty) {
             state = State.initial
@@ -67,18 +75,12 @@ object CsvParserVector {
           }
         } else {
           if (state.pendingLineLength > options.maximumLineLength) {
+            state = State.initial
             throw Error.LineTooLong(options.maximumLineLength)
           }
 
           val bytes = chunks.next()
-          val newState = splitBytesInto(bytes, state, toOutput)
-          toOutput.foreach { line =>
-            if (line.length > options.maximumLineLength) {
-              toOutput.clear()
-              throw Error.LineTooLong(options.maximumLineLength)
-            }
-          }
-          state = newState
+          state = splitBytesInto(bytes, state, toOutput)
           next()
         }
       }
@@ -126,6 +128,31 @@ object CsvParserVector {
     val builder = f.newBuilder
     val newState = splitBytesInto(bytes, state, builder)
     (newState, builder.result())
+  }
+
+  private[ceesvee] def splitBytesWithLimit[C[S] <: Iterable[S]](
+    bytes: Array[Byte],
+    state: State,
+    maxLineLength: Int,
+  )(using f: Factory[Array[Byte], C[Array[Byte]]]): (State, C[Array[Byte]], Boolean) = {
+    val builder = f.newBuilder
+    var exceeded = false
+    val checkedOut = new mutable.Growable[Array[Byte]] {
+      override def addOne(line: Array[Byte]): this.type = {
+        if (!exceeded) {
+          if (line.length > maxLineLength) {
+            exceeded = true
+          } else {
+            val _ = builder.addOne(line)
+          }
+        }
+        this
+      }
+      override def clear(): Unit = ()
+      override def knownSize: Int = -1
+    }
+    val newState = splitBytesInto(bytes, state, checkedOut)
+    (newState, builder.result(), exceeded)
   }
 
   private def splitBytesInto(

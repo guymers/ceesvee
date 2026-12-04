@@ -13,7 +13,7 @@ object ZioCsvParser {
   import CsvParser.canIgnoreLines
   import CsvParser.ignoreLine
   import CsvParser.parseLine
-  import CsvParser.splitStrings
+  import CsvParser.splitStringsWithLimit
 
   /**
    * Turns a stream of strings into a stream of CSV records.
@@ -50,28 +50,34 @@ object ZioCsvParser {
   )(using ZIOTrace): ZPipeline[Any, CsvParser.Error, String, String] = ZPipeline.fromPush {
     val maxLineLength = options.maximumLineLength
 
-    Ref.make(State.initial).map { stateRef => (chunk: Option[Chunk[String]]) =>
-      (chunk match {
+    Ref.make((State.initial, false)).map { stateRef => (chunk: Option[Chunk[String]]) =>
+      chunk match {
         case None =>
-          stateRef.getAndSet(State.initial).map { case State(leftover, _, _) =>
-            if (leftover.isEmpty) Chunk.empty else Chunk(leftover)
+          stateRef.getAndSet((State.initial, false)).flatMap {
+            case (_, true) =>
+              ZIO.fail(Error.LineTooLong(maxLineLength))
+            case (State(leftover, _, _), false) =>
+              if (leftover.length > maxLineLength) {
+                ZIO.fail(Error.LineTooLong(maxLineLength))
+              } else if (leftover.isEmpty) {
+                ZIO.succeed(Chunk.empty)
+              } else {
+                ZIO.succeed(Chunk(leftover))
+              }
           }
 
         case Some(strings) =>
-          stateRef.get.flatMap { state =>
-            if (state.pendingLineLength > maxLineLength) {
-              ZIO.fail(Error.LineTooLong(maxLineLength))
-            } else {
-              stateRef.modify(splitStrings(strings, _).swap)
-            }
-          }
-
-      }).flatMap { lines =>
-        if (lines.exists(_.length > maxLineLength)) {
-          ZIO.fail(Error.LineTooLong(maxLineLength))
-        } else {
-          ZIO.succeed(lines)
-        }
+          stateRef.modify {
+            case (state, true) =>
+              (Left(Error.LineTooLong(maxLineLength)), (state, true))
+            case (state, false) =>
+              val (newState, lines, exceeded) = splitStringsWithLimit(strings, state, maxLineLength)
+              if (exceeded && lines.isEmpty) {
+                (Left(Error.LineTooLong(maxLineLength)), (newState, true))
+              } else {
+                (Right(lines), (newState, exceeded))
+              }
+          }.flatMap(ZIO.fromEither(_))
       }
     }
   }

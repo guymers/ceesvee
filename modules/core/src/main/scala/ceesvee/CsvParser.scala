@@ -37,7 +37,9 @@ object CsvParser {
       skipBlankRows: Boolean,
       trim: Trim,
       delimiter: Options.Delimiter,
-    ) extends Options
+    ) extends Options {
+      require(maximumLineLength >= 0, s"maximumLineLength must be non-negative, got ${maximumLineLength.toString}")
+    }
 
     def apply(
       commentPrefix: Option[String],
@@ -134,11 +136,19 @@ object CsvParser {
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
-        toOutput.dequeue()
+        val line = toOutput.dequeue()
+        if (line.length > options.maximumLineLength) {
+          toOutput.clear()
+          state = State.initial
+          throw Error.LineTooLong(options.maximumLineLength)
+        } else {
+          line
+        }
       } else {
         val leftover = state.leftover
         if (!chunks.hasNext) {
           if (leftover.length > options.maximumLineLength) {
+            state = State.initial
             throw Error.LineTooLong(options.maximumLineLength)
           } else if (leftover.nonEmpty) {
             state = State.initial
@@ -148,18 +158,12 @@ object CsvParser {
           }
         } else {
           if (state.pendingLineLength > options.maximumLineLength) {
+            state = State.initial
             throw Error.LineTooLong(options.maximumLineLength)
           }
 
           val str = chunks.next()
-          val newState = splitString(str, state, toOutput)
-          toOutput.foreach { line =>
-            if (line.length > options.maximumLineLength) {
-              toOutput.clear()
-              throw Error.LineTooLong(options.maximumLineLength)
-            }
-          }
-          state = newState
+          state = splitString(str, state, toOutput)
           next()
         }
       }
@@ -220,6 +224,46 @@ object CsvParser {
     "org.wartremover.warts.Var",
     "org.wartremover.warts.While",
   ))
+  private[ceesvee] def splitStringsWithLimit[C[S] <: Iterable[S]](
+    strings: C[String],
+    state: State,
+    maxLineLength: Int,
+  )(using f: Factory[String, C[String]]): (State, C[String], Boolean) = {
+    val builder = f.newBuilder
+    var currentState = state
+    var exceeded = false
+    val checkedOut = new mutable.Growable[String] {
+      override def addOne(line: String): this.type = {
+        if (!exceeded) {
+          if (line.length > maxLineLength) {
+            exceeded = true
+          } else {
+            val _ = builder.addOne(line)
+          }
+        }
+        this
+      }
+      override def clear(): Unit = ()
+      override def knownSize: Int = -1
+    }
+
+    val it = strings.iterator
+    while (it.hasNext && !exceeded) {
+      if (currentState.pendingLineLength > maxLineLength) {
+        exceeded = true
+      } else {
+        currentState = splitString(it.next(), currentState, checkedOut)
+      }
+    }
+
+    (currentState, builder.result(), exceeded)
+  }
+
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.MutableDataStructures",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
   private def splitString(
     string: String,
     state: State,
@@ -234,7 +278,7 @@ object CsvParser {
       var insideQuote = false
       var i =
         if (insideQuoteIndex >= 0) insideQuoteIndex
-        else if (state.previousCarriageReturn) leftover.length - 1
+        else if (state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
         else leftover.length
       var sliceStart = 0
 
