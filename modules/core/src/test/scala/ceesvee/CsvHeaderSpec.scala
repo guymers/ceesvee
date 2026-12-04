@@ -91,6 +91,28 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         ))) &&
         assertTrue(result.swap.toOption.exists(_.getMessage.endsWith("because: record must be positive")))
       },
+      test("emapAtIndex maps field indices to header names and formats out-of-bounds indices") {
+        val decoder = Test.decoder.emapAtIndex { t =>
+          if (t.b < 0) Left((1, "b must be non-negative"))
+          else if (t.b == 99) Left((5, "out of bounds"))
+          else Right(t)
+        }
+        val h = CsvHeader.create(::("a", List("b", "c")))(using decoder)
+          .create(List("c", "b", "a"))
+          .toOption
+          .get
+
+        assertTrue(h.decode(Vector("true", "-1", "s")) == Left(CsvHeader.Errors(
+          Map("a" -> "s", "b" -> "-1", "c" -> "true"),
+          SortedMap("b" -> CsvRecordDecoder.Errors.Field.Custom("b must be non-negative")),
+          Nil,
+        ))) &&
+        assertTrue(h.decode(Vector("true", "99", "s")) == Left(CsvHeader.Errors(
+          Map("a" -> "s", "b" -> "99", "c" -> "true"),
+          SortedMap("<5>" -> CsvRecordDecoder.Errors.Field.Custom("out of bounds")),
+          Nil,
+        )))
+      },
     ),
     suite("short rows")({
       val inOrder = header.create(List("a", "b", "c")).toOption.get
@@ -158,6 +180,28 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           SortedMap.empty,
           List(CsvRecordDecoder.Errors.Record("a cannot be empty")),
         )))
+      } ::
+      test("reordered short row with optional nested record reports missing field") {
+        case class Inner(x: Int, y: String) derives CsvRecordDecoder
+        case class Outer(a: String, inner: Option[Inner]) derives CsvRecordDecoder
+
+        val h = CsvHeader.create[Outer](::("a", List("x", "y")))
+          .create(List("x", "a", "y"))
+          .toOption
+          .get
+
+        assertTrue(h.decode(Vector("", "")) == Left(CsvHeader.Errors(
+          Map("a" -> "", "x" -> ""),
+          SortedMap(
+            "x" -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "",
+              "invalid numeric value, required int",
+            )),
+            "y" -> CsvRecordDecoder.Errors.Field.Missing,
+          ),
+          Nil,
+        ))) &&
+        assertTrue(h.decode(Vector("", "val", "")) == Right(Outer("val", None)))
       } :: Nil
     }*),
     suite("from tuple")(
@@ -182,7 +226,10 @@ object CsvHeaderSpec extends ZIOSpecDefault {
       test("wrong number of headers fails at runtime") {
         val result = Try(CsvHeader.createFromTuple(("str", "int"))(using Test.decoder))
 
-        assertTrue(result.isFailure)
+        assertTrue(result.failed.toOption.exists {
+          case e: IllegalArgumentException => e.getMessage.contains("Expected 3 headers, got 2")
+          case _ => false
+        })
       },
     ),
   )

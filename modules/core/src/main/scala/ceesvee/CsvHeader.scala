@@ -97,7 +97,10 @@ object CsvHeader {
   }
 
   private[ceesvee] def createUnsafe[T](headers: ::[String], D: CsvRecordDecoder[T]): CsvHeader[T] = {
-    require(headers.sizeIs == D.numFields)
+    require(
+      headers.sizeIs == D.numFields,
+      s"Expected ${D.numFields.toString} headers, got ${headers.length.toString}",
+    )
 
     val duplicates = headers.diff(headers.distinct).distinct
     require(duplicates.isEmpty, s"Duplicate headers: ${duplicates.mkString(", ")}")
@@ -125,18 +128,14 @@ object CsvHeader {
 
       val length = ordering.length
       val headerIndices = ordering.zip(headers)
-      val orderingIndices = ordering.zipWithIndex.map(_.swap)
-
-      val orderingToHeader = {
-        val m = headerIndices.toMap
-        orderingIndices.flatMap { case (index, fieldIndex) =>
-          m.get(fieldIndex).map((index, _))
-        }.toMap
-      }
+      val headerArray = headers.toArray
 
       def convertError(error: CsvRecordDecoder.Errors, fields: Map[String, String]) = {
         val fieldErrors = error.errors.map { case (i, error) =>
-          orderingToHeader.getOrElse(i, s"<${i.toString}>") -> error
+          val headerName =
+            if (i >= 0 && i < headerArray.length) headerArray(i)
+            else s"<${i.toString}>"
+          headerName -> error
         }
         Errors(fields, fieldErrors, error.records)
       }
