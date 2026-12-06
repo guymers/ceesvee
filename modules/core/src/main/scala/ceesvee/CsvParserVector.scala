@@ -258,8 +258,8 @@ object CsvParserVector {
     } else {
       var ts = from
       var te = until
-      while (ts < te && bytes(ts) >= 0 && Character.isWhitespace(bytes(ts).toInt)) ts += 1
-      while (te > ts && bytes(te - 1) >= 0 && Character.isWhitespace(bytes(te - 1).toInt)) te -= 1
+      while (ts < te && CsvParser.isAsciiWhitespace(bytes(ts))) ts += 1
+      while (te > ts && CsvParser.isAsciiWhitespace(bytes(te - 1))) te -= 1
 
       if (ts < te && (bytes(ts) < 0 || bytes(te - 1) < 0)) {
         CsvParser.trimStringAndUnescape(options, new String(bytes, from, until - from, Utf8))
