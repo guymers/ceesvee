@@ -25,10 +25,24 @@ object CsvWriter {
     rows.map(encodeRow(_, E))
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private[ceesvee] def encodeRow[T](row: T, E: CsvRecordEncoder[T]): String = {
-    val builder = new java.lang.StringBuilder(DefaultLineCapacity)
-    val _ = E.appendTo(row, builder, hasField = false)
-    builder.toString
+    val numFields = E.numFields
+    val fields = new Array[String](numFields)
+    E.encodeInto(row, fields, 0)
+    if (numFields == 0) {
+      ""
+    } else {
+      val builder = new java.lang.StringBuilder(DefaultLineCapacity)
+      appendField(builder, fields(0))
+      var i = 1
+      while (i < numFields) {
+        val _ = builder.append(',')
+        appendField(builder, fields(i))
+        i += 1
+      }
+      builder.toString
+    }
   }
 
   /**
@@ -68,7 +82,7 @@ object CsvWriter {
     )
   }
 
-  private[ceesvee] def appendField(builder: java.lang.StringBuilder, field: String): Unit = {
+  private def appendField(builder: java.lang.StringBuilder, field: String): Unit = {
     if (needsQuoting(field)) {
       appendQuotedField(builder, field)
     } else {
