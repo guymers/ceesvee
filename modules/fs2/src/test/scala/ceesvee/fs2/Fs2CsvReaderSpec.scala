@@ -1,6 +1,8 @@
 package ceesvee.fs2
 
+import ceesvee.CsvFieldDecoder
 import ceesvee.CsvHeader
+import ceesvee.CsvParser
 import ceesvee.CsvReader
 import ceesvee.CsvRecordDecoder
 import fs2.Stream
@@ -8,10 +10,48 @@ import zio.Task
 import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
+import scala.collection.immutable.SortedMap
+
 object Fs2CsvReaderSpec extends ZIOSpecDefault {
   import zio.interop.catz.asyncInstance
 
   private val options = CsvReader.Options.Defaults
+
+  private val decodeSuite = suite("decode")(
+    test("valid and invalid rows") {
+      val expectedError = CsvRecordDecoder.Errors(
+        raw = Vector("bad", "nope", "true"),
+        errors = SortedMap(
+          1 -> CsvRecordDecoder.Errors.Field.Invalid(
+            CsvFieldDecoder.Error("nope", "invalid numeric value, required int"),
+          ),
+        ),
+        records = Nil,
+      )
+      Stream
+        .emit("s,1,true\nbad,nope,true")
+        .covary[Task]
+        .through(Fs2CsvReader.decode[Task, Test](options))
+        .compile
+        .toList
+        .map { result =>
+          assertTrue(result == List(Right(Test("s", 1, true)), Left(expectedError)))
+        }
+    },
+    test("raises LineTooLong error") {
+      val shortOptions = options.copy(maximumLineLength = 3)
+      Stream
+        .emit("s,1,true")
+        .covary[Task]
+        .through(Fs2CsvReader.decode[Task, Test](shortOptions))
+        .compile
+        .toList
+        .either
+        .map { result =>
+          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+  )
 
   private val decodeWithHeaderSuite = suite("decode with header")(
     test("empty input") {
@@ -61,9 +101,37 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result1 == result2)
       }
     },
+    test("skips comments and blank lines before header") {
+      val opts = options.copy(skipBlankRows = true, commentPrefix = Some("#"))
+      val stream = Stream.emit("\n# comment\nc,b,a\ntrue,1,s").covary[Task]
+      stream.through(Fs2CsvReader.decodeWithHeader(Test.header, opts)).compile.toList.map { result =>
+        assertTrue(result == List(Right(Test("s", 1, true))))
+      }
+    },
+    test("propagates upstream error after header") {
+      val err = new RuntimeException("boom")
+      val stream = Stream.emit("a,b,c\n").covary[Task] ++ Stream.raiseError[Task](err)
+      decode(stream, Test.header).either.map { result =>
+        assertTrue(result == Left(err))
+      }
+    },
+    test("raises LineTooLong on header or data row") {
+      val shortOptions = options.copy(maximumLineLength = 5)
+      val headerStream = Stream.emit("a,b,c,d\ns,1,true").covary[Task]
+      val dataStream = Stream.emit("a,b,c\nlong,1,true").covary[Task]
+
+      for {
+        r1 <- headerStream.through(Fs2CsvReader.decodeWithHeader(Test.header, shortOptions)).compile.toList.either
+        r2 <- dataStream.through(Fs2CsvReader.decodeWithHeader(Test.header, shortOptions)).compile.toList.either
+      } yield {
+        assertTrue(r1 == Left(CsvParser.Error.LineTooLong(5))) &&
+        assertTrue(r2 == Left(CsvParser.Error.LineTooLong(5)))
+      }
+    },
   )
 
   override val spec = suite("Fs2CsvReader")(
+    decodeSuite,
     decodeWithHeaderSuite,
   )
 

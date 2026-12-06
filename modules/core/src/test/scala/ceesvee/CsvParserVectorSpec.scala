@@ -142,6 +142,43 @@ object CsvParserVectorSpec extends ZIOSpecDefault
         over63.contains(CsvParser.Error.LineTooLong(63)),
       )
     },
+    suite("multi-byte UTF-8 split across byte chunks")(
+      (1 to 7).map { chunkSize =>
+        test(s"chunk size $chunkSize") {
+          val csv = "a,€,\u2003café\u3000\n\"€\ncafé\",b"
+          val bytes = csv.getBytes(charset)
+          val result = CsvParserVector.parse[List](bytes.grouped(chunkSize), CsvParser.Options.Defaults).toList
+          val expected = List(List("a", "€", "café"), List("€\ncafé", "b"))
+          assertTrue(result == expected)
+        }
+      },
+    ),
+    suite("CRLF straddling SIMD vector boundaries within a single chunk")(
+      List(16, 32, 64).map { boundary =>
+        test(s"boundary $boundary") {
+          val line1 = "x" * (boundary - 1)
+          val input1 = s"$line1\r\ntail".getBytes(charset)
+          val emptyLinePrefix = "y" * (boundary - 2)
+          val input2 = s"$emptyLinePrefix\n\r\ntail".getBytes(charset)
+          val result1 = CsvParserVector.parse[List](Iterator(input1), CsvParser.Options.Defaults).toList
+          val result2 = CsvParserVector.parse[List](Iterator(input2), CsvParser.Options.Defaults).toList
+          assertTrue(
+            result1 == List(List(line1), List("tail")),
+            result2 == List(List(emptyLinePrefix), List(""), List("tail")),
+          )
+        }
+      },
+    ),
+    test("non-ASCII lines with skipBlankRows and commentPrefix") {
+      val opts = CsvParser.Options.Defaults.copy(skipBlankRows = true, commentPrefix = Some("#"))
+      val input = "a,café\n\u2003\u3000\n\u2003#comment\n#café\n# \u2003\nend,ok".getBytes(charset)
+      val optsSpacePrefix = CsvParser.Options.Defaults.copy(skipBlankRows = true, commentPrefix = Some("# "))
+      assertTrue(
+        CsvParserVector.parse[List](Iterator(input), opts).toList == List(List("a", "café"), List("end", "ok")),
+        CsvParserVector.parse[List](Iterator("# \u2003\na,b".getBytes(charset)), optsSpacePrefix).toList ==
+          List(List("#"), List("a", "b")),
+      )
+    },
   )
 
   override val spec = suite("CsvParserVector")(
