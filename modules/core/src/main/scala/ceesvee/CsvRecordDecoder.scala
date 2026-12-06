@@ -10,7 +10,7 @@ trait CsvRecordDecoder[A] { self =>
   def decode(fields: IndexedSeq[String]): Either[CsvRecordDecoder.Errors, A]
 
   /**
-   * Decode `length` fields starting at `offset`.
+   * Decode `numFields` fields starting at `offset`.
    *
    * The default implementation copies the slice. Implementations that would
    * otherwise copy on every field should override this.
@@ -18,8 +18,7 @@ trait CsvRecordDecoder[A] { self =>
   private[ceesvee] def decodeAt(
     fields: IndexedSeq[String],
     offset: Int,
-    length: Int,
-  ): Either[CsvRecordDecoder.Errors, A] = decode(fields.slice(offset, offset + length)) match {
+  ): Either[CsvRecordDecoder.Errors, A] = decode(fields.slice(offset, offset + numFields)) match {
     case r @ Right(_) => r
     case Left(err) => Left(err.withRaw(fields))
   }
@@ -27,8 +26,8 @@ trait CsvRecordDecoder[A] { self =>
   final def map[B](f: A => B): CsvRecordDecoder[B] = new CsvRecordDecoder[B] {
     override val numFields = self.numFields
     override def decode(fields: IndexedSeq[String]) = self.decode(fields).map(f)
-    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, length).map(f)
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      self.decodeAt(fields, offset).map(f)
     }
   }
 
@@ -41,8 +40,8 @@ trait CsvRecordDecoder[A] { self =>
     override def decode(fields: IndexedSeq[String]) = {
       self.decode(fields).flatMap(a => f(a).left.map(recordError(_, fields)))
     }
-    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, length).flatMap(a => f(a).left.map(recordError(_, fields)))
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      self.decodeAt(fields, offset).flatMap(a => f(a).left.map(recordError(_, fields)))
     }
 
     private def recordError(reason: String, fields: IndexedSeq[String]) =
@@ -63,8 +62,8 @@ trait CsvRecordDecoder[A] { self =>
     override def decode(fields: IndexedSeq[String]) = {
       self.decode(fields).flatMap(a => f(a).left.map(fieldError(_, fields)))
     }
-    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, length).flatMap(a => f(a).left.map(fieldError(_, fields)))
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      self.decodeAt(fields, offset).flatMap(a => f(a).left.map(fieldError(_, fields)))
     }
 
     private def fieldError(error: (Int, String), fields: IndexedSeq[String]) = {
@@ -78,18 +77,17 @@ trait CsvRecordDecoder[A] { self =>
 
   final def map2[B, Z](fb: CsvRecordDecoder[B])(f: (A, B) => Z): CsvRecordDecoder[Z] = new CsvRecordDecoder[Z] {
     private val leftNumFields = self.numFields
-    private val rightNumFields = fb.numFields
-    override val numFields = leftNumFields + rightNumFields
-    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
-    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
-      self.decodeAt(fields, offset, leftNumFields) match {
+    override val numFields = leftNumFields + fb.numFields
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      self.decodeAt(fields, offset) match {
         case Right(a) =>
-          fb.decodeAt(fields, offset + leftNumFields, rightNumFields) match {
+          fb.decodeAt(fields, offset + leftNumFields) match {
             case Right(b) => Right(f(a, b))
             case Left(error) => Left(error.shiftFieldIndices(leftNumFields))
           }
         case Left(err1) =>
-          fb.decodeAt(fields, offset + leftNumFields, rightNumFields) match {
+          fb.decodeAt(fields, offset + leftNumFields) match {
             case Right(_) => Left(err1)
             case Left(err2) => Left(err1.combine(err2, leftNumFields, fields))
           }
@@ -178,10 +176,10 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
     new CsvRecordDecoder[T] {
       override val numFields = 1
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
 
       @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
         if (offset >= fields.length) {
           Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
         } else {
@@ -202,10 +200,10 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
     new CsvRecordDecoder[Option[T]] {
       override val numFields = 1
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
 
       @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
         if (offset >= fields.length) {
           Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
         } else {
@@ -259,14 +257,14 @@ sealed trait CsvRecordDecoder3 extends CsvRecordDecoder4 { self: CsvRecordDecode
     new CsvRecordDecoder[Option[T]] {
       override val numFields = D.numFields
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
 
       @SuppressWarnings(Array(
         "org.wartremover.warts.SeqApply",
         "org.wartremover.warts.Var",
         "org.wartremover.warts.While",
       ))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
         val end = offset + numFields
         var i = offset
         var allNone = fields.lengthIs >= end
@@ -280,7 +278,7 @@ sealed trait CsvRecordDecoder3 extends CsvRecordDecoder4 { self: CsvRecordDecode
           }
         }
 
-        if (allNone) RightNone else D.decodeAt(fields, offset, numFields).map(Some(_))
+        if (allNone) RightNone else D.decodeAt(fields, offset).map(Some(_))
       }
     }
   }

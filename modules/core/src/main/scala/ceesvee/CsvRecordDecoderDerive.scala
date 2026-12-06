@@ -31,13 +31,13 @@ class CsvRecordDecoderInstance[A](
 
   override def numFields = state.numFields
 
-  override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0, fields.length)
+  override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
 
   @SuppressWarnings(Array(
     "org.wartremover.warts.Var",
     "org.wartremover.warts.While",
   ))
-  override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int, length: Int) = {
+  override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
     val s = state
     val instances = s.instances
     val fieldCounts = s.fieldCounts
@@ -52,7 +52,7 @@ class CsvRecordDecoderInstance[A](
 
     while (index < count) {
       val num = fieldCounts(index)
-      instances(index).decodeAt(fields, absoluteOffset, num) match {
+      instances(index).decodeAt(fields, absoluteOffset) match {
         case Left(error) =>
           val acc = errors match {
             case Some(a) => a
