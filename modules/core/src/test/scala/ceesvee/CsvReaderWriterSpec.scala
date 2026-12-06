@@ -11,12 +11,12 @@ import java.nio.charset.StandardCharsets
 object CsvReaderWriterSpec extends ZIOSpecDefault {
 
   override val spec = suite("CsvReaderWriter")(
-    test("to and from a record") {
+    test("round-trips arbitrary fields") {
       check(CsvTestHelper.gen.fields) { fields =>
         assertFields(fields.toChunk)
       }
     },
-    test("to and from a field with unicode whitespace") {
+    test("round-trips fields with unicode whitespace") {
       assertField("\u000Bfield") &&
       assertField("field\u000B") &&
       assertField("\u000Cfield") &&
@@ -29,7 +29,7 @@ object CsvReaderWriterSpec extends ZIOSpecDefault {
       assertField("field\u3000") &&
       assertField("\u2003 a, \"b\" \u000C")
     },
-    test("multiline rows round-trip through CsvParser.parse and CsvParserVector.parse") {
+    test("round-trips multiline rows") {
       val rows = List(
         Chunk("plain", "line1\nline2", "a,\"b\"\r\nc"),
         Chunk(" \u2003leading ", "", "trailing\r"),

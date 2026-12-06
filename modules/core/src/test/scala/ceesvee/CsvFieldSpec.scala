@@ -70,7 +70,7 @@ object CsvFieldSpec extends ZIOSpecDefault {
             a && assertTrue(CsvFieldDecoder[Boolean].decode(str) == Right(bool))
           }
         },
-        test("valid") {
+        test("round-trip") {
           check(Gen.boolean) { b =>
             assertGolden(b)
           }
@@ -402,17 +402,22 @@ object CsvFieldSpec extends ZIOSpecDefault {
       },
     ),
     suite("combinators")(
-      test("map, emap, eemap, contramap") {
+      test("map") {
         val mapped = CsvFieldDecoder[Int].map(_ * 2)
+        assertTrue(mapped.decode("21") == Right(42))
+      },
+      test("emap") {
         val emapped = CsvFieldDecoder[Int].emap(i => if (i > 0) Right(i) else Left("must be positive"))
-        val eemapped = CsvFieldDecoder[Int].eemap(i => if (i > 0) Right(i) else Left(Error(i.toString, "non-positive")))
-        val encoder = CsvFieldEncoder[Int].contramap[String](_.length)
-
-        assertTrue(mapped.decode("21") == Right(42)) &&
         assertTrue(emapped.decode("5") == Right(5)) &&
-        assertTrue(emapped.decode("-1") == Left(Error("-1", "must be positive"))) &&
+        assertTrue(emapped.decode("-1") == Left(Error("-1", "must be positive")))
+      },
+      test("eemap") {
+        val eemapped = CsvFieldDecoder[Int].eemap(i => if (i > 0) Right(i) else Left(Error(i.toString, "non-positive")))
         assertTrue(eemapped.decode("5") == Right(5)) &&
-        assertTrue(eemapped.decode("0") == Left(Error("0", "non-positive"))) &&
+        assertTrue(eemapped.decode("0") == Left(Error("0", "non-positive")))
+      },
+      test("contramap") {
+        val encoder = CsvFieldEncoder[Int].contramap[String](_.length)
         assertTrue(encoder.encode("hello") == "5")
       },
     ),

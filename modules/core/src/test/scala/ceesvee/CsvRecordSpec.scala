@@ -12,221 +12,237 @@ import scala.util.Try
 object CsvRecordSpec extends ZIOSpecDefault {
 
   override val spec = suite("CsvRecord")(
-    test("valid") {
+    test("round-trips derived record") {
       val t = Test("a str", None, 123, 123.45f, bool = true, Some(5))
       val encoded = CsvRecordEncoder[Test].encode(t)
       val decoded = CsvRecordDecoder[Test].decode(encoded)
       assertTrue(decoded == Right(t))
     },
-    test("compose") {
-      val t = Test("a str", None, 123, 123.45f, bool = true, Some(5))
-      val tce = TestCustomError("another string", 456)
-      val fields = Vector("a str", "", "123", "123.45", "true", "5", "another string", "456")
+    suite("compose")(
+      test("encodes and decodes composed records") {
+        val t = Test("a str", None, 123, 123.45f, bool = true, Some(5))
+        val tce = TestCustomError("another string", 456)
+        val fields = Vector("a str", "", "123", "123.45", "true", "5", "another string", "456")
 
-      val encoder = (Test.encoder, TestCustomError.encoder).tupled
-      val encoded = encoder.encode((t, tce))
+        val encoder = (Test.encoder, TestCustomError.encoder).tupled
+        val encoded = encoder.encode((t, tce))
 
-      val decoder = (Test.decoder, TestCustomError.decoder).tupled
-      val decoded = decoder.decode(encoded)
+        val decoder = (Test.decoder, TestCustomError.decoder).tupled
+        val decoded = decoder.decode(encoded)
 
-      val decoderT = Test.decoder <* TestCustomError.decoder
-      val decodedT = decoderT.decode(encoded)
-      val decoderTCE = Test.decoder *> TestCustomError.decoder
-      val decodedTCE = decoderTCE.decode(encoded)
+        val decoderT = Test.decoder <* TestCustomError.decoder
+        val decodedT = decoderT.decode(encoded)
+        val decoderTCE = Test.decoder *> TestCustomError.decoder
+        val decodedTCE = decoderTCE.decode(encoded)
 
-      assertTrue(encoded == fields) &&
-      assertTrue(decoded == Right((t, tce))) &&
-      assertTrue(decodedT == Right(t)) &&
-      assertTrue(decodedTCE == Right(tce))
-    },
-    test("compose error indices") {
-      val fields = Vector("1", "x")
-      val decoder = (CsvRecordDecoder[Int], CsvRecordDecoder[Int]).tupled
-      assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "x",
-            "invalid numeric value, required int",
-          )),
-        ),
-        records = Nil,
-      )))
-    },
-    test("compose ap error indices") {
-      val fields = Vector("1", "x")
-      val decoder = CsvRecordDecoder[Int].ap(CsvRecordDecoder[Int].map(i => (j: Int) => (i, j)))
-      assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "x",
-            "invalid numeric value, required int",
-          )),
-        ),
-        records = Nil,
-      )))
-    },
-    test("compose record errors") {
-      val fields = Vector("1", "2")
-      val failing = CsvRecordDecoder[Int].emap[Int](_ => Left("always fails"))
-      val decoder = (CsvRecordDecoder[Int], failing).tupled
-      assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap.empty,
-        records = List(CsvRecordDecoder.Errors.Record("always fails")),
-      )))
-    },
-    test("compose accumulates errors across both sides") {
-      val fields = Vector("a", "b")
-      val tupled = (CsvRecordDecoder[Int], CsvRecordDecoder[Boolean]).tupled
-      val applied = CsvRecordDecoder[Boolean].ap(CsvRecordDecoder[Int].map(i => (b: Boolean) => (i, b)))
-      val expected = Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          0 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "a",
-            "invalid numeric value, required int",
-          )),
-          1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "b",
-            "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'",
-          )),
-        ),
-        records = Nil,
-      ))
-      assertTrue(tupled.decode(fields) == expected) &&
-      assertTrue(applied.decode(fields) == expected)
-    },
-    test("compose accumulates record and field errors together") {
-      val fields = Vector("1", "bad")
-      val failing = CsvRecordDecoder[Int].emap[Int](_ => Left("bad first"))
-      val decoder = (failing, CsvRecordDecoder[Int]).tupled
-      assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "bad",
-            "invalid numeric value, required int",
-          )),
-        ),
-        records = List(CsvRecordDecoder.Errors.Record("bad first")),
-      )))
-    },
-    test("custom decoder preserves full raw row when composed") {
-      val custom = new CsvRecordDecoder[Int] {
-        override val numFields = 1
-        override def decode(fields: IndexedSeq[String]) =
-          Left(CsvRecordDecoder.Errors(
-            fields,
-            SortedMap(0 -> CsvRecordDecoder.Errors.Field.Custom("bad custom")),
-            Nil,
-          ))
-      }
-      val fields = Vector("ok", "x", "extra")
-      val tupled = (CsvRecordDecoder[String], custom).tupled
-      val opt = CsvRecordDecoder.optional(using custom)
-      val expectedCustom = CsvRecordDecoder.Errors.Field.Custom("bad custom")
-
-      assertTrue(tupled.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(1 -> expectedCustom),
-        records = Nil,
-      ))) &&
-      assertTrue(opt.decode(fields) == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(0 -> expectedCustom),
-        records = Nil,
-      )))
-    },
-    test("not enough fields") {
-      val fields = Vector("a str", "", "123", "123.45", "true")
-      val result = CsvRecordDecoder[Test].decode(fields)
-      assertTrue(result == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          5 -> CsvRecordDecoder.Errors.Field.Missing,
-        ),
-        records = Nil,
-      )))
-    },
-    test("invalid fields") {
-      val fields = Vector("a str", "", "not int", "123.45", "not bool", "")
-      val result = CsvRecordDecoder[Test].decode(fields)
-      assertTrue(result == Left(CsvRecordDecoder.Errors(
-        raw = fields,
-        errors = SortedMap(
-          2 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "not int",
-            "invalid numeric value, required int",
-          )),
-          4 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
-            "not bool",
-            "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'",
-          )),
-        ),
-        records = Nil,
-      )))
-    },
-    test("error message truncates the raw row") {
-      val fields = Vector.fill(20)("0123456789")
-      val message = CsvRecordDecoder[Test].decode(fields).swap.toOption.map(_.getMessage)
-
-      assertTrue(message.exists(_.startsWith(s"Failed to decode ${fields.mkString(",").take(64)} because: ")))
-    },
-    suite("custom error")(
-      test("simple") {
-        val fields = Vector("a str", "0")
-        val result = CsvRecordDecoder[TestCustomError].decode(fields)
-        assertTrue(result == Left(CsvRecordDecoder.Errors(
-          raw = fields,
-          errors = SortedMap.empty,
-          records = List(CsvRecordDecoder.Errors.Record("int cannot be 0")),
-        )))
+        assertTrue(encoded == fields) &&
+        assertTrue(decoded == Right((t, tce))) &&
+        assertTrue(decodedT == Right(t)) &&
+        assertTrue(decodedTCE == Right(tce))
       },
-      test("nested") {
-        val fields = Vector("str", "a str", "0", "2")
-        val result = CsvRecordDecoder[TestCustomErrorNested].decode(fields)
-        assertTrue(result == Left(CsvRecordDecoder.Errors(
+      test("shifts field error indices") {
+        val fields = Vector("1", "x")
+        val decoder = (CsvRecordDecoder[Int], CsvRecordDecoder[Int]).tupled
+        assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
           raw = fields,
-          errors = SortedMap.empty,
-          records = List(CsvRecordDecoder.Errors.Record("int cannot be 0")),
-        )))
-      },
-      test("multiple") {
-        val fields = Vector("a str", "0", "b str", "0")
-        val result = CsvRecordDecoder[TestCustomErrorPair].decode(fields)
-        assertTrue(result == Left(CsvRecordDecoder.Errors(
-          raw = fields,
-          errors = SortedMap.empty,
-          records = List(
-            CsvRecordDecoder.Errors.Record("int cannot be 0"),
-            CsvRecordDecoder.Errors.Record("int cannot be 0"),
+          errors = SortedMap(
+            1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "x",
+              "invalid numeric value, required int",
+            )),
           ),
+          records = Nil,
         )))
       },
-      test("emapAtIndex standalone and nested shifts indices") {
-        val innerDecoder = CsvRecordDecoder.derived[TestCustomError].emapAtIndex { v =>
-          if (v.int == 0) Left((1, "int cannot be 0"))
-          else Right(v)
+      test("shifts ap field error indices") {
+        val fields = Vector("1", "x")
+        val decoder = CsvRecordDecoder[Int].ap(CsvRecordDecoder[Int].map(i => (j: Int) => (i, j)))
+        assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(
+            1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "x",
+              "invalid numeric value, required int",
+            )),
+          ),
+          records = Nil,
+        )))
+      },
+      test("preserves record errors") {
+        val fields = Vector("1", "2")
+        val failing = CsvRecordDecoder[Int].emap[Int](_ => Left("always fails"))
+        val decoder = (CsvRecordDecoder[Int], failing).tupled
+        assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap.empty,
+          records = List(CsvRecordDecoder.Errors.Record("always fails")),
+        )))
+      },
+      test("accumulates field errors from both sides") {
+        val fields = Vector("a", "b")
+        val tupled = (CsvRecordDecoder[Int], CsvRecordDecoder[Boolean]).tupled
+        val applied = CsvRecordDecoder[Boolean].ap(CsvRecordDecoder[Int].map(i => (b: Boolean) => (i, b)))
+        val expected = Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(
+            0 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "a",
+              "invalid numeric value, required int",
+            )),
+            1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "b",
+              "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'",
+            )),
+          ),
+          records = Nil,
+        ))
+        assertTrue(tupled.decode(fields) == expected) &&
+        assertTrue(applied.decode(fields) == expected)
+      },
+      test("accumulates record and field errors together") {
+        val fields = Vector("1", "bad")
+        val failing = CsvRecordDecoder[Int].emap[Int](_ => Left("bad first"))
+        val decoder = (failing, CsvRecordDecoder[Int]).tupled
+        assertTrue(decoder.decode(fields) == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(
+            1 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "bad",
+              "invalid numeric value, required int",
+            )),
+          ),
+          records = List(CsvRecordDecoder.Errors.Record("bad first")),
+        )))
+      },
+      test("preserves full raw row for custom decoder") {
+        val custom = new CsvRecordDecoder[Int] {
+          override val numFields = 1
+          override def decode(fields: IndexedSeq[String]) =
+            Left(CsvRecordDecoder.Errors(
+              fields,
+              SortedMap(0 -> CsvRecordDecoder.Errors.Field.Custom("bad custom")),
+              Nil,
+            ))
         }
-        given CsvRecordDecoder[TestCustomError] = innerDecoder
-        case class Outer(prefix: String, inner: TestCustomError) derives CsvRecordDecoder
+        val fields = Vector("ok", "x", "extra")
+        val tupled = (CsvRecordDecoder[String], custom).tupled
+        val opt = CsvRecordDecoder.optional(using custom)
+        val expectedCustom = CsvRecordDecoder.Errors.Field.Custom("bad custom")
 
-        val standaloneFields = Vector("a", "0")
-        val nestedFields = Vector("p", "a", "0")
-
-        assertTrue(innerDecoder.decode(standaloneFields) == Left(CsvRecordDecoder.Errors(
-          raw = standaloneFields,
-          errors = SortedMap(1 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+        assertTrue(tupled.decode(fields) == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(1 -> expectedCustom),
           records = Nil,
         ))) &&
-        assertTrue(CsvRecordDecoder[Outer].decode(nestedFields) == Left(CsvRecordDecoder.Errors(
-          raw = nestedFields,
-          errors = SortedMap(2 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+        assertTrue(opt.decode(fields) == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(0 -> expectedCustom),
           records = Nil,
         )))
       },
+    ),
+    suite("errors")(
+      test("missing fields") {
+        val fields = Vector("a str", "", "123", "123.45", "true")
+        val result = CsvRecordDecoder[Test].decode(fields)
+        assertTrue(result == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(
+            5 -> CsvRecordDecoder.Errors.Field.Missing,
+          ),
+          records = Nil,
+        )))
+      },
+      test("invalid fields") {
+        val fields = Vector("a str", "", "not int", "123.45", "not bool", "")
+        val result = CsvRecordDecoder[Test].decode(fields)
+        assertTrue(result == Left(CsvRecordDecoder.Errors(
+          raw = fields,
+          errors = SortedMap(
+            2 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "not int",
+              "invalid numeric value, required int",
+            )),
+            4 -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "not bool",
+              "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'",
+            )),
+          ),
+          records = Nil,
+        )))
+      },
+      test("truncates raw row in message") {
+        val fields = Vector.fill(20)("0123456789")
+        val message = CsvRecordDecoder[Test].decode(fields).swap.toOption.map(_.getMessage)
+
+        assertTrue(message.exists(_.startsWith(s"Failed to decode ${fields.mkString(",").take(64)} because: ")))
+      },
+      test("formats error values with toString") {
+        val record: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Record("bad record")
+        val invalid: CsvRecordDecoder.Errors.Error =
+          CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error("x", "bad int"))
+        val custom: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Custom("bad field")
+        val missing: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Missing
+
+        assertTrue(record.toString == "bad record") &&
+        assertTrue(invalid.toString == "Failed to decode x because: bad int") &&
+        assertTrue(custom.toString == "bad field") &&
+        assertTrue(missing.toString == "Missing field")
+      },
+      suite("custom")(
+        test("simple") {
+          val fields = Vector("a str", "0")
+          val result = CsvRecordDecoder[TestCustomError].decode(fields)
+          assertTrue(result == Left(CsvRecordDecoder.Errors(
+            raw = fields,
+            errors = SortedMap.empty,
+            records = List(CsvRecordDecoder.Errors.Record("int cannot be 0")),
+          )))
+        },
+        test("nested") {
+          val fields = Vector("str", "a str", "0", "2")
+          val result = CsvRecordDecoder[TestCustomErrorNested].decode(fields)
+          assertTrue(result == Left(CsvRecordDecoder.Errors(
+            raw = fields,
+            errors = SortedMap.empty,
+            records = List(CsvRecordDecoder.Errors.Record("int cannot be 0")),
+          )))
+        },
+        test("multiple") {
+          val fields = Vector("a str", "0", "b str", "0")
+          val result = CsvRecordDecoder[TestCustomErrorPair].decode(fields)
+          assertTrue(result == Left(CsvRecordDecoder.Errors(
+            raw = fields,
+            errors = SortedMap.empty,
+            records = List(
+              CsvRecordDecoder.Errors.Record("int cannot be 0"),
+              CsvRecordDecoder.Errors.Record("int cannot be 0"),
+            ),
+          )))
+        },
+        test("emapAtIndex shifts nested indices") {
+          val innerDecoder = CsvRecordDecoder.derived[TestCustomError].emapAtIndex { v =>
+            if (v.int == 0) Left((1, "int cannot be 0"))
+            else Right(v)
+          }
+          given CsvRecordDecoder[TestCustomError] = innerDecoder
+          case class Outer(prefix: String, inner: TestCustomError) derives CsvRecordDecoder
+
+          val standaloneFields = Vector("a", "0")
+          val nestedFields = Vector("p", "a", "0")
+
+          assertTrue(innerDecoder.decode(standaloneFields) == Left(CsvRecordDecoder.Errors(
+            raw = standaloneFields,
+            errors = SortedMap(1 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+            records = Nil,
+          ))) &&
+          assertTrue(CsvRecordDecoder[Outer].decode(nestedFields) == Left(CsvRecordDecoder.Errors(
+            raw = nestedFields,
+            errors = SortedMap(2 -> CsvRecordDecoder.Errors.Field.Custom("int cannot be 0")),
+            records = Nil,
+          )))
+        },
+      ),
     ),
     suite("nested optional object")(
       test("not present") {
@@ -264,24 +280,10 @@ object CsvRecordSpec extends ZIOSpecDefault {
         val decoded = CsvRecordDecoder[TestOptionalNestedObject].decode(fields)
         assertTrue(encoded == fields) && assertTrue(decoded == Right(t))
       },
-      test("extra trailing fields do not prevent None") {
+      test("ignores extra trailing fields when None") {
         val fields = Vector("", "", "extra")
         val decoded = CsvRecordDecoder[Option[TestCustomError]].decode(fields)
         assertTrue(decoded == Right(None))
-      },
-    ),
-    suite("error toString")(
-      test("formats record and field errors") {
-        val record: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Record("bad record")
-        val invalid: CsvRecordDecoder.Errors.Error =
-          CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error("x", "bad int"))
-        val custom: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Custom("bad field")
-        val missing: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Field.Missing
-
-        assertTrue(record.toString == "bad record") &&
-        assertTrue(invalid.toString == "Failed to decode x because: bad int") &&
-        assertTrue(custom.toString == "bad field") &&
-        assertTrue(missing.toString == "Missing field")
       },
     ),
     suite("custom encoder")(
@@ -302,7 +304,7 @@ object CsvRecordSpec extends ZIOSpecDefault {
         assertTrue(derivedNone == Vector("start", "mid", "1", "", "")) &&
         assertTrue(tupled == Vector("a", "b", "2", "3"))
       },
-      test("rejects custom encoder returning fewer fields than numFields") {
+      test("rejects fewer fields than numFields") {
         val tooShort = new CsvRecordEncoder[String] {
           override val numFields = 2
           override def encode(a: String) = Vector(a)
@@ -315,7 +317,7 @@ object CsvRecordSpec extends ZIOSpecDefault {
           case _ => false
         })
       },
-      test("rejects custom encoder returning more fields than numFields") {
+      test("rejects more fields than numFields") {
         val tooLong = new CsvRecordEncoder[String] {
           override val numFields = 1
           override def encode(a: String) = Vector(a, "extra")
@@ -330,12 +332,12 @@ object CsvRecordSpec extends ZIOSpecDefault {
       },
     ),
     suite("derive")(
-      test("optional optional field") {
+      test("rejects nested Option field") {
         illTyped(""" CsvRecordDecoder[Option[Option[String]]] """)
         illTyped(""" CsvRecordEncoder[Option[Option[String]]] """)
         assertCompletes
       },
-      test("optional optional case class") {
+      test("rejects nested Option case class") {
         illTyped(""" CsvRecordDecoder[Option[Option[Test]]] """)
         illTyped(""" CsvRecordEncoder[Option[Option[Test]]] """)
         assertCompletes

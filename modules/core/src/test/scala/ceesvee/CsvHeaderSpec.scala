@@ -13,35 +13,37 @@ object CsvHeaderSpec extends ZIOSpecDefault {
   private val header = CsvHeader.create(::("a", List("b", "c")))(using Test.decoder)
 
   override val spec = suite("CsvHeader")(
-    test("missing headers") {
-      val result = header.create(List("b"))
-      assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("c")))))
-    },
-    test("missing headers are sorted regardless of declaration order") {
-      val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))(using Test.decoder)
-      val fromCreate = unsortedHeader.create(Nil)
-      val fromHeaders = CsvHeader.MissingHeaders.from(::("c", List("a", "b")))
+    suite("missing headers")(
+      test("reports missing headers") {
+        val result = header.create(List("b"))
+        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("c")))))
+      },
+      test("sorted regardless of declaration order") {
+        val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))(using Test.decoder)
+        val fromCreate = unsortedHeader.create(Nil)
+        val fromHeaders = CsvHeader.MissingHeaders.from(::("c", List("a", "b")))
 
-      assertTrue(fromCreate == Left(CsvHeader.MissingHeaders(::("a", List("b", "c"))))) &&
-      assertTrue(fromHeaders == CsvHeader.MissingHeaders(::("a", List("b", "c")))) &&
-      assertTrue(fromHeaders.getMessage == "Missing headers: a, b, c")
-    },
-    suite("duplicate columns")(
-      test("the first column wins") {
+        assertTrue(fromCreate == Left(CsvHeader.MissingHeaders(::("a", List("b", "c"))))) &&
+        assertTrue(fromHeaders == CsvHeader.MissingHeaders(::("a", List("b", "c")))) &&
+        assertTrue(fromHeaders.getMessage == "Missing headers: a, b, c")
+      },
+    ),
+    suite("duplicates")(
+      test("first column wins") {
         val decoder = header.create(List("a", "a", "b", "c")).toOption.get
         val row = Vector("first", "second", "1", "true")
 
         assertTrue(decoder.withHeaders(row) == Map("a" -> "first", "b" -> "1", "c" -> "true")) &&
         assertTrue(decoder.decode(row) == Right(Test("first", 1, c = true)))
       },
-      test("the first column wins when reordered") {
+      test("first column wins when reordered") {
         val decoder = header.create(List("b", "a", "a", "c")).toOption.get
         val row = Vector("1", "first", "second", "true")
 
         assertTrue(decoder.withHeaders(row) == Map("a" -> "first", "b" -> "1", "c" -> "true")) &&
         assertTrue(decoder.decode(row) == Right(Test("first", 1, c = true)))
       },
-      test("duplicate expected headers are rejected") {
+      test("rejects duplicate expected headers") {
         val result = Try(CsvHeader.create(::("a", List("a", "c")))(using Test.decoder))
 
         assertTrue(result.failed.toOption.exists {
@@ -50,7 +52,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         })
       },
     ),
-    suite("decodes")({
+    suite("decode")({
       val headers = List("_a", "a", "_b", "b", "_c", "c", "_d")
       val decoder = header.create(headers).toOption.get
 
@@ -78,8 +80,8 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         )))
       } :: Nil
     }*),
-    suite("record errors")(
-      test("are reported against the record not the first column") {
+    suite("custom errors")(
+      test("emap reports against record") {
         val recordDecoder = CsvRecordDecoder[Int].emap(i => if (i > 0) Right(i) else Left("must be positive"))
         val header = CsvHeader.create(::("a", Nil))(using recordDecoder).create(List("a")).toOption.get
 
@@ -91,7 +93,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         ))) &&
         assertTrue(result.swap.toOption.exists(_.getMessage.endsWith("because: record must be positive")))
       },
-      test("emapAtIndex maps field indices to header names and formats out-of-bounds indices") {
+      test("emapAtIndex maps field indices to header names") {
         val decoder = Test.decoder.emapAtIndex { t =>
           if (t.b < 0) Left((1, "b must be non-negative"))
           else if (t.b == 98) Left((-1, "negative index"))
@@ -132,7 +134,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         )))
       } ::
-      test("in a reordered header") {
+      test("reordered header") {
         val row = Vector("1", "str")
         assertTrue(reordered.decode(row) == Left(CsvHeader.Errors(
           Map("a" -> "str", "b" -> "1"),
@@ -140,7 +142,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         )))
       } ::
-      test("when the missing field is not last in the header order") {
+      test("missing field not last in header") {
         val decoder = header.create(List("b", "c", "a")).toOption.get
         val row = Vector("1", "true")
         assertTrue(decoder.decode(row) == Left(CsvHeader.Errors(
@@ -149,7 +151,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         )))
       } ::
-      test("reports missing and invalid fields together") {
+      test("missing and invalid fields together") {
         val row = Vector("nope", "str")
         assertTrue(reordered.decode(row) == Left(CsvHeader.Errors(
           Map("a" -> "str", "b" -> "nope"),
@@ -163,7 +165,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         )))
       } ::
-      test("reordered short row does not run emap on missing field") {
+      test("skips emap on missing field") {
         val emapDecoder = Test.decoder.emap { t =>
           if (t.a.isEmpty) Left("a cannot be empty")
           else Right(t)
@@ -187,7 +189,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           List(CsvRecordDecoder.Errors.Record("a cannot be empty")),
         )))
       } ::
-      test("reordered short row with optional nested record reports missing field") {
+      test("optional nested record reports missing field") {
         case class Inner(x: Int, y: String) derives CsvRecordDecoder
         case class Outer(a: String, inner: Option[Inner]) derives CsvRecordDecoder
 
@@ -211,11 +213,11 @@ object CsvHeaderSpec extends ZIOSpecDefault {
       } :: Nil
     }*),
     suite("from tuple")(
-      test("an empty tuple is a compile error") {
+      test("rejects empty tuple at compile time") {
         illTyped(""" CsvHeader.createFromTuple(EmptyTuple)(using CsvRecordDecoder[Test]) """)
         assertCompletes
       },
-      test("a tuple with a non-String element is a compile error") {
+      test("rejects non-String element at compile time") {
         illTyped(""" CsvHeader.createFromTuple(("str", 1))(using CsvRecordDecoder[Test]) """)
         assertCompletes
       },
@@ -229,7 +231,7 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         assertTrue(map == Map("a" -> "str", "b" -> "1", "c" -> "true")) &&
         assertTrue(result == Right(Test("str", 1, c = true)))
       },
-      test("wrong number of headers fails at runtime") {
+      test("rejects wrong header count") {
         val result = Try(CsvHeader.createFromTuple(("str", "int"))(using Test.decoder))
 
         assertTrue(result.failed.toOption.exists {
