@@ -59,26 +59,6 @@ class CsvRecordEncoderInstance[A](encoders: => List[CsvRecordEncoder[?]]) extend
       index += 1
     }
   }
-
-  @SuppressWarnings(Array(
-    "org.wartremover.warts.AsInstanceOf",
-    "org.wartremover.warts.Var",
-    "org.wartremover.warts.While",
-  ))
-  override private[ceesvee] def appendTo(a: A, builder: java.lang.StringBuilder, hasField: Boolean): Boolean = {
-    val instances = state.instances
-    val count = instances.length
-    val product: Product = a.asInstanceOf[Product]
-
-    var index = 0
-    var written = hasField
-    while (index < count) {
-      val encoder = instances(index).asInstanceOf[CsvRecordEncoder[Any]]
-      written = encoder.appendTo(product.productElement(index), builder, written)
-      index += 1
-    }
-    written
-  }
 }
 private object CsvRecordEncoderInstance {
   private final class State(

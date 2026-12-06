@@ -45,16 +45,16 @@ DecoderBenchmark.univocity  avgt   10  109.852 ± 0.580  ns/op
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1
 Benchmark                                          Mode  Cnt   Score   Error  Units
-WriterBenchmark.ceesveeEncodeWithHeader            avgt   10  92.098 ± 0.234  us/op
-WriterBenchmark.ceesveeFieldsToLine                avgt   10  50.401 ± 0.104  us/op
-WriterBenchmark.ceesveeFieldsToLineWithoutQuoting  avgt   10  38.500 ± 0.143  us/op
+WriterBenchmark.ceesveeEncodeWithHeader            avgt   10  95.873 ± 0.047  us/op
+WriterBenchmark.ceesveeFieldsToLine                avgt   10  50.088 ± 0.043  us/op
+WriterBenchmark.ceesveeFieldsToLineWithoutQuoting  avgt   10  38.478 ± 0.048  us/op
 ```
 
 ```
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1+2-jvmci-25.6-b29
 Benchmark                                          Mode  Cnt   Score   Error  Units
-WriterBenchmark.ceesveeEncodeWithHeader            avgt   10  83.404 ± 0.160  us/op
-WriterBenchmark.ceesveeFieldsToLine                avgt   10  59.292 ± 0.162  us/op
-WriterBenchmark.ceesveeFieldsToLineWithoutQuoting  avgt   10  39.941 ± 0.060  us/op
+WriterBenchmark.ceesveeEncodeWithHeader            avgt   10  86.219 ± 0.088  us/op
+WriterBenchmark.ceesveeFieldsToLine                avgt   10  59.441 ± 0.423  us/op
+WriterBenchmark.ceesveeFieldsToLineWithoutQuoting  avgt   10  40.454 ± 0.064  us/op
 ```
