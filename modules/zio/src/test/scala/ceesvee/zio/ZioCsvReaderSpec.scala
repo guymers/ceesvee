@@ -31,7 +31,7 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result == Chunk(Right(Test("s", 1, true)), Left(expectedError)))
       }
     },
-    test("propagates LineTooLong error") {
+    test("propagates LineTooLong") {
       val shortOptions = options.copy(maximumLineLength = 3)
       ZStream.succeed("s,1,true").via(ZioCsvReader.decode[Test](shortOptions)).runCollect.either.map { result =>
         assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
@@ -39,28 +39,30 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
     },
   )
 
-  private val decodeWithHeaderSuite = suite("decode with header")(
-    test("no rows") {
-      ZioCsvReader.decodeWithHeader(ZStream.empty, Test.header, options).runCollect.either.map { result =>
-        assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("a", List("b", "c"))))))
-      }
-    },
-    test("no rows returns sorted missing headers") {
-      val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))
-      ZioCsvReader.decodeWithHeader(ZStream.empty, unsortedHeader, options).runCollect.either.map { result =>
-        assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("a", List("b", "c"))))))
-      }
-    },
+  private val decodeWithHeaderSuite = suite("decodeWithHeader")(
+    suite("missing headers")(
+      test("empty input") {
+        ZioCsvReader.decodeWithHeader(ZStream.empty, Test.header, options).runCollect.either.map { result =>
+          assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("a", List("b", "c"))))))
+        }
+      },
+      test("empty input sorts missing headers") {
+        val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))
+        ZioCsvReader.decodeWithHeader(ZStream.empty, unsortedHeader, options).runCollect.either.map { result =>
+          assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("a", List("b", "c"))))))
+        }
+      },
+      test("missing column") {
+        val stream = ZStream.succeed("a,b,d")
+        ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
+          assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("c", Nil)))))
+        }
+      },
+    ),
     test("only header row") {
       val stream = ZStream.succeed("a,b,c")
       ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
         assertTrue(result == Right(Chunk.empty))
-      }
-    },
-    test("invalid header row") {
-      val stream = ZStream.succeed("a,b,d")
-      ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
-        assertTrue(result == Left(Right(CsvHeader.MissingHeaders(::("c", Nil)))))
       }
     },
     test("valid") {
@@ -80,19 +82,6 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result1 == result2)
       }
     },
-    test("propagates upstream error before header") {
-      val stream: ZStream[Any, String, String] = ZStream.fail("boom")
-      ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
-        assertTrue(result == Left(Left("boom")))
-      }
-    },
-    test("propagates LineTooLong error") {
-      val stream = ZStream.succeed("a,b,c\ns,1,true")
-      val shortOptions = options.copy(maximumLineLength = 3)
-      ZioCsvReader.decodeWithHeader(stream, Test.header, shortOptions).runCollect.either.map { result =>
-        assertTrue(result == Left(Right(ZioCsvReader.Error.LineTooLong(3))))
-      }
-    },
     test("skips comments, blank lines, and empty chunks before header") {
       val opts = options.copy(skipBlankRows = true, commentPrefix = Some("#"))
       val stream = ZStream.fromChunk(Chunk.empty[String]) ++
@@ -104,10 +93,25 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result == Chunk(Right(Test("s", 1, true))))
       }
     },
-    test("propagates upstream error after header") {
-      val stream: ZStream[Any, String, String] = ZStream.succeed("a,b,c\n") ++ ZStream.fail("boom")
-      ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
-        assertTrue(result == Left(Left("boom")))
+    suite("upstream errors")(
+      test("before header") {
+        val stream: ZStream[Any, String, String] = ZStream.fail("boom")
+        ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
+          assertTrue(result == Left(Left("boom")))
+        }
+      },
+      test("after header") {
+        val stream: ZStream[Any, String, String] = ZStream.succeed("a,b,c\n") ++ ZStream.fail("boom")
+        ZioCsvReader.decodeWithHeader(stream, Test.header, options).runCollect.either.map { result =>
+          assertTrue(result == Left(Left("boom")))
+        }
+      },
+    ),
+    test("propagates LineTooLong") {
+      val stream = ZStream.succeed("a,b,c\ns,1,true")
+      val shortOptions = options.copy(maximumLineLength = 3)
+      ZioCsvReader.decodeWithHeader(stream, Test.header, shortOptions).runCollect.either.map { result =>
+        assertTrue(result == Left(Right(ZioCsvReader.Error.LineTooLong(3))))
       }
     },
   )

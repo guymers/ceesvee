@@ -11,7 +11,7 @@ class CsvRecordEncoderLaws extends DisciplineSuite {
   import CsvRecordEncoderLaws.*
 
   checkAll(
-    "ContravariantSemigroupalTests[CsvRecordEncoder]",
+    "ContravariantSemigroupal[CsvRecordEncoder]",
     ContravariantSemigroupalTests[CsvRecordEncoder].contravariantSemigroupal[A, B, C],
   )
 }

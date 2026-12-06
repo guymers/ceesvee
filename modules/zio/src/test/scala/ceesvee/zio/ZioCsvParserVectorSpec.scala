@@ -12,40 +12,42 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
 
   override val spec = suite("ZioCsvParserVector")(
     parserSuite,
-    test("fails on oversized leftover without pulling next chunk") {
-      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
-      val stream = ZStream.fromChunk(Chunk.fromArray("a,b\nabcd".getBytes(StandardCharsets.UTF_8))) ++ ZStream.never
-      stream
-        .via(ZioCsvParserVector.parse(options))
-        .runDrain
-        .either
-        .map { failed =>
-          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
-        }
-    },
-    test("fails on oversized terminated line without pulling next chunk") {
-      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
-      val stream = ZStream.fromChunk(Chunk.fromArray("a,b\nabcd\ne,f".getBytes(StandardCharsets.UTF_8))) ++ ZStream.never
-      stream
-        .via(ZioCsvParserVector.parse(options))
-        .runDrain
-        .either
-        .map { failed =>
-          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
-        }
-    },
-    test("fails with LineTooLong before a subsequent upstream error") {
-      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
-      val stream: ZStream[Any, Any, Byte] =
-        ZStream.fromChunk(Chunk.fromArray("a,b\nabcd\ne,f".getBytes(StandardCharsets.UTF_8))) ++ ZStream.fail("upstream")
-      stream
-        .via(ZioCsvParserVector.parse(options))
-        .runDrain
-        .either
-        .map { result =>
-          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
-        }
-    },
+    suite("maximum line length")(
+      test("oversized leftover fails without pulling next chunk") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        val stream = ZStream.fromChunk(Chunk.fromArray("a,b\nabcd".getBytes(StandardCharsets.UTF_8))) ++ ZStream.never
+        stream
+          .via(ZioCsvParserVector.parse(options))
+          .runDrain
+          .either
+          .map { failed =>
+            assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+          }
+      },
+      test("oversized terminated line fails without pulling next chunk") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        val stream = ZStream.fromChunk(Chunk.fromArray("a,b\nabcd\ne,f".getBytes(StandardCharsets.UTF_8))) ++ ZStream.never
+        stream
+          .via(ZioCsvParserVector.parse(options))
+          .runDrain
+          .either
+          .map { failed =>
+            assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+          }
+      },
+      test("fails before subsequent upstream error") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        val stream: ZStream[Any, Any, Byte] =
+          ZStream.fromChunk(Chunk.fromArray("a,b\nabcd\ne,f".getBytes(StandardCharsets.UTF_8))) ++ ZStream.fail("upstream")
+        stream
+          .via(ZioCsvParserVector.parse(options))
+          .runDrain
+          .either
+          .map { result =>
+            assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+          }
+      },
+    ),
     test("splitLines handles split multi-byte UTF-8 and empty chunks") {
       val bytes = "a,\"€\ncafé\"\r\nb,d".getBytes(StandardCharsets.UTF_8)
       val splitAt = bytes.indexOf(0xe2.toByte) + 1

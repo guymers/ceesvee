@@ -1,6 +1,8 @@
 package ceesvee
 
+import zio.test.Assertion
 import zio.test.ZIOSpecDefault
+import zio.test.assert
 import zio.test.assertTrue
 
 import scala.collection.immutable.SortedMap
@@ -12,6 +14,11 @@ object CsvReaderSpec extends ZIOSpecDefault {
   private val options = CsvReader.Options.Defaults
 
   override val spec = suite("CsvReader")(
+    suite("options")(
+      test("rejects negative maximumLineLength") {
+        assert(CsvReader.Options.Defaults.copy(maximumLineLength = -1))(Assertion.throwsA[IllegalArgumentException])
+      },
+    ),
     suite("decode")(
       test("valid and invalid rows") {
         val result = CsvReader.decode[Row](Iterator("s,1,true\nbad,nope,true"), options).toList
@@ -33,7 +40,7 @@ object CsvReaderSpec extends ZIOSpecDefault {
 
         assertTrue(result == List(Right(Row("s", 1, true))))
       },
-      test("throws LineTooLong when line exceeds maximumLineLength") {
+      test("throws LineTooLong") {
         val shortOptions = options.copy(maximumLineLength = 3)
         val result = Try(CsvReader.decode[Row](Iterator("s,1,true"), shortOptions).toList)
 
@@ -41,22 +48,24 @@ object CsvReaderSpec extends ZIOSpecDefault {
       },
     ),
     suite("decodeWithHeader")(
-      test("missing header") {
-        val result = CsvReader.decodeWithHeader(Iterator("a,b\ns,1"), header, options)
+      suite("missing headers")(
+        test("missing column") {
+          val result = CsvReader.decodeWithHeader(Iterator("a,b\ns,1"), header, options)
 
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("c", Nil))))
-      },
-      test("empty input") {
-        val result = CsvReader.decodeWithHeader(Iterator.empty[String], header, options)
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("c", Nil))))
+        },
+        test("empty input") {
+          val result = CsvReader.decodeWithHeader(Iterator.empty[String], header, options)
 
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
-      },
-      test("empty input returns sorted missing headers") {
-        val unsortedHeader = CsvHeader.create[Row](::("c", List("a", "b")))
-        val result = CsvReader.decodeWithHeader(Iterator.empty[String], unsortedHeader, options)
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+        },
+        test("empty input sorts missing headers") {
+          val unsortedHeader = CsvHeader.create[Row](::("c", List("a", "b")))
+          val result = CsvReader.decodeWithHeader(Iterator.empty[String], unsortedHeader, options)
 
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
-      },
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+        },
+      ),
       test("only header row") {
         val result = CsvReader.decodeWithHeader(Iterator("a,b,c"), header, options)
 
@@ -67,7 +76,7 @@ object CsvReaderSpec extends ZIOSpecDefault {
 
         assertTrue(result.map(_.toList) == Right(List(Right(Row("s", 1, true)))))
       },
-      test("columns are reordered by header name") {
+      test("reorders columns by header") {
         val result = CsvReader.decodeWithHeader(Iterator("c,b,a\ntrue,1,s"), header, options)
 
         assertTrue(result.map(_.toList) == Right(List(Right(Row("s", 1, true)))))

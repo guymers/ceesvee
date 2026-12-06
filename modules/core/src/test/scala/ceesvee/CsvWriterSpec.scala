@@ -9,52 +9,54 @@ object CsvWriterSpec extends ZIOSpecDefault {
   import CsvWriter.quoteField
 
   override val spec = suite("CsvWriter")(
-    suite("field")(
-      suite("quoting")(
-        test("not required") {
-          assertTrue(quoteField("field") == "field") &&
-          assertTrue(quoteField("field blah") == "field blah")
-        },
-        test("leading whitespace") {
-          assertTrue(quoteField(" field") == "\" field\"") &&
-          assertTrue(quoteField("\tfield") == "\"\tfield\"")
-        },
-        test("trailing whitespace") {
-          assertTrue(quoteField("field ") == "\"field \"") &&
-          assertTrue(quoteField("field\t") == "\"field\t\"")
-        },
-        suite("unicode whitespace")(
-          List('\u000B', '\u000C', '\u001C', '\u2003', '\u3000').map { c =>
-            test(f"\\u${c.toInt}%04x") {
-              assertTrue(quoteField(s"${c}field") == s"\"${c}field\"") &&
-              assertTrue(quoteField(s"field${c}") == s"\"field${c}\"")
-            }
-          },
-        ),
-        test("line endings") {
-          assertTrue(quoteField("one\ntwo") == "\"one\ntwo\"") &&
-          assertTrue(quoteField("one\rtwo") == "\"one\rtwo\"") &&
-          assertTrue(quoteField("one\r\ntwo") == "\"one\r\ntwo\"")
-        },
-        test("comma") {
-          assertTrue(quoteField("one,two") == "\"one,two\"")
-        },
-        test("double quote") {
-          assertTrue(quoteField("a \"quoted\" field") == "\"a \"\"quoted\"\" field\"") &&
-          assertTrue(quoteField("\"leading") == "\"\"\"leading\"") &&
-          assertTrue(quoteField("trailing\"") == "\"trailing\"\"\"") &&
-          assertTrue(quoteField("\"") == "\"\"\"\"") &&
-          assertTrue(quoteField("\"\"") == "\"\"\"\"\"\"")
+    suite("quoteField")(
+      test("not required") {
+        assertTrue(quoteField("field") == "field") &&
+        assertTrue(quoteField("field blah") == "field blah")
+      },
+      test("leading whitespace") {
+        assertTrue(quoteField(" field") == "\" field\"") &&
+        assertTrue(quoteField("\tfield") == "\"\tfield\"")
+      },
+      test("trailing whitespace") {
+        assertTrue(quoteField("field ") == "\"field \"") &&
+        assertTrue(quoteField("field\t") == "\"field\t\"")
+      },
+      suite("unicode whitespace")(
+        List('\u000B', '\u000C', '\u001C', '\u2003', '\u3000').map { c =>
+          test(f"\\u${c.toInt}%04x") {
+            assertTrue(quoteField(s"${c}field") == s"\"${c}field\"") &&
+            assertTrue(quoteField(s"field${c}") == s"\"field${c}\"")
+          }
         },
       ),
+      test("line endings") {
+        assertTrue(quoteField("one\ntwo") == "\"one\ntwo\"") &&
+        assertTrue(quoteField("one\rtwo") == "\"one\rtwo\"") &&
+        assertTrue(quoteField("one\r\ntwo") == "\"one\r\ntwo\"")
+      },
+      test("comma") {
+        assertTrue(quoteField("one,two") == "\"one,two\"")
+      },
+      test("double quote") {
+        assertTrue(quoteField("a \"quoted\" field") == "\"a \"\"quoted\"\" field\"") &&
+        assertTrue(quoteField("\"leading") == "\"\"\"leading\"") &&
+        assertTrue(quoteField("trailing\"") == "\"trailing\"\"\"") &&
+        assertTrue(quoteField("\"") == "\"\"\"\"") &&
+        assertTrue(quoteField("\"\"") == "\"\"\"\"\"\"")
+      },
     ),
     suite("fieldsToLine")(
-      test("handles empty, single, and multiple fields") {
+      test("empty") {
+        assertTrue(CsvWriter.fieldsToLine(Nil) == "")
+      },
+      test("single field") {
+        assertTrue(CsvWriter.fieldsToLine(List("only")) == "only")
+      },
+      test("multiple fields") {
         val sample = List("a", "b,c", " \"d\" ", "")
         val expected = "a,\"b,c\",\" \"\"d\"\" \","
 
-        assertTrue(CsvWriter.fieldsToLine(Nil) == "") &&
-        assertTrue(CsvWriter.fieldsToLine(List("only")) == "only") &&
         assertTrue(CsvWriter.fieldsToLine(sample) == expected) &&
         assertTrue(CsvWriter.fieldsToLine(sample.toVector) == expected)
       },
@@ -88,14 +90,6 @@ object CsvWriterSpec extends ZIOSpecDefault {
         assertTrue(encodeOne((TestCustomError("b,c", 4), 5))(using product) == "\"b,c\",4,5") &&
         assertTrue(encodeOne((4, "b,c"))(using contramap) == "\"b,c\",4")
       },
-      test("encodeWithHeader") {
-        val rows = List(TestCustomError("a,b", 1), TestCustomError("plain", 2))
-        val encoded = CsvWriter.encodeWithHeader(List("col,1", "col 2"), rows.iterator).toList
-        val emptyEncoded = CsvWriter.encodeWithHeader(List("a", "b"), Iterator.empty[TestCustomError]).toList
-
-        assertTrue(encoded == List("\"col,1\",col 2", "\"a,b\",1", "plain,2")) &&
-        assertTrue(emptyEncoded == List("a,b"))
-      },
       test("custom encoder") {
         val custom = new CsvRecordEncoder[(String, Int)] {
           override val numFields = 2
@@ -109,6 +103,19 @@ object CsvWriterSpec extends ZIOSpecDefault {
         assertTrue(encodeOne(("a,b", 1))(using custom) == "\"a,b\",1") &&
         assertTrue(encodeOne((("a,b", 1), 2))(using custom.product(CsvRecordEncoder[Int])) == "\"a,b\",1,2") &&
         assertTrue(Try(encodeOne("a")(using bad)).failed.toOption.exists(_.isInstanceOf[IllegalArgumentException]))
+      },
+    ),
+    suite("encodeWithHeader")(
+      test("rows with quoted header") {
+        val rows = List(TestCustomError("a,b", 1), TestCustomError("plain", 2))
+        val encoded = CsvWriter.encodeWithHeader(List("col,1", "col 2"), rows.iterator).toList
+
+        assertTrue(encoded == List("\"col,1\",col 2", "\"a,b\",1", "plain,2"))
+      },
+      test("empty rows still emits header") {
+        val encoded = CsvWriter.encodeWithHeader(List("a", "b"), Iterator.empty[TestCustomError]).toList
+
+        assertTrue(encoded == List("a,b"))
       },
     ),
   )

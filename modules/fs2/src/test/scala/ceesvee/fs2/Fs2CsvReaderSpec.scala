@@ -38,7 +38,7 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
           assertTrue(result == List(Right(Test("s", 1, true)), Left(expectedError)))
         }
     },
-    test("raises LineTooLong error") {
+    test("raises LineTooLong") {
       val shortOptions = options.copy(maximumLineLength = 3)
       Stream
         .emit("s,1,true")
@@ -53,33 +53,37 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
     },
   )
 
-  private val decodeWithHeaderSuite = suite("decode with header")(
-    test("empty input") {
-      decode(Stream.empty[Task], Test.header).either.map { result =>
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
-      }
-    },
-    test("empty input returns sorted missing headers") {
-      val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))
-      decode(Stream.empty[Task], unsortedHeader).either.map { result =>
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
-      }
-    },
-    test("only header row") {
-      decode(Stream.emit("a,b,c").covary[Task], Test.header).map { result =>
-        assertTrue(result == Nil)
-      }
-    },
-    test("header row with trailing newline") {
-      decode(Stream.emit("a,b,c\n").covary[Task], Test.header).map { result =>
-        assertTrue(result == Nil)
-      }
-    },
-    test("invalid header row") {
-      decode(Stream.emit("a,b,d").covary[Task], Test.header).either.map { result =>
-        assertTrue(result == Left(CsvHeader.MissingHeaders(::("c", Nil))))
-      }
-    },
+  private val decodeWithHeaderSuite = suite("decodeWithHeader")(
+    suite("missing headers")(
+      test("empty input") {
+        decode(Stream.empty[Task], Test.header).either.map { result =>
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+        }
+      },
+      test("empty input sorts missing headers") {
+        val unsortedHeader = CsvHeader.create[Test](::("c", List("a", "b")))
+        decode(Stream.empty[Task], unsortedHeader).either.map { result =>
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("a", List("b", "c")))))
+        }
+      },
+      test("missing column") {
+        decode(Stream.emit("a,b,d").covary[Task], Test.header).either.map { result =>
+          assertTrue(result == Left(CsvHeader.MissingHeaders(::("c", Nil))))
+        }
+      },
+    ),
+    suite("only header row")(
+      test("without trailing newline") {
+        decode(Stream.emit("a,b,c").covary[Task], Test.header).map { result =>
+          assertTrue(result == Nil)
+        }
+      },
+      test("with trailing newline") {
+        decode(Stream.emit("a,b,c\n").covary[Task], Test.header).map { result =>
+          assertTrue(result == Nil)
+        }
+      },
+    ),
     test("valid") {
       decode(Stream.emit("a,b,c\ns,1,true").covary[Task], Test.header).map { result =>
         assertTrue(result == List(Right(Test("s", 1, true))))
