@@ -27,16 +27,16 @@ ParserBenchmark.univocity      avgt   10  197.048 ± 0.280  us/op
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1
 Benchmark                   Mode  Cnt    Score   Error  Units
-DecoderBenchmark.ceesvee    avgt   10   49.306 ± 0.036  ns/op
-DecoderBenchmark.univocity  avgt   10  109.546 ± 0.209  ns/op
+DecoderBenchmark.ceesvee    avgt   10   49.401 ± 0.473  ns/op
+DecoderBenchmark.univocity  avgt   10  112.597 ± 3.586  ns/op
 ```
 
 ```
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1+2-jvmci-25.6-b29
 Benchmark                   Mode  Cnt   Score   Error  Units
-DecoderBenchmark.ceesvee    avgt   10  31.008 ± 0.024  ns/op
-DecoderBenchmark.univocity  avgt   10  87.469 ± 0.042  ns/op
+DecoderBenchmark.ceesvee    avgt   10  30.939 ± 4.661  ns/op
+DecoderBenchmark.univocity  avgt   10  94.016 ± 5.481  ns/op
 ```
 
 `benchmark/Jmh/run -i 10 -wi 5 -f 1 -t 2 ceesvee.benchmark.WriterBenchmark`

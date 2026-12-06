@@ -4,6 +4,7 @@ import java.net.URI
 import java.time.*
 import java.time.format.DateTimeParseException
 import java.util.UUID
+import scala.annotation.switch
 import scala.util.control.NoStackTrace
 
 trait CsvFieldDecoder[A] { self =>
@@ -39,29 +40,38 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     else Left(Error(str, "invalid character value, expected a single character"))
   }
 
+  private val RightTrue: Either[Error, Boolean] = Right(true)
+  private val RightFalse: Either[Error, Boolean] = Right(false)
+
   // "true", "t", "yes", "y" are true
   // "false", "f", "no", "n" are false
   // anything else is an error
   given boolean: CsvFieldDecoder[Boolean] = {
-    val truesStr = "'t','true','y','yes'"
-    val falsesStr = "'f','false','n','no'"
+    val invalidReason = "invalid boolean value valid values are 't','true','y','yes' and 'f','false','n','no'"
 
     instance { str =>
-      val isTrue =
-        str.equalsIgnoreCase("true") ||
-        str.equalsIgnoreCase("t") ||
-        str.equalsIgnoreCase("yes") ||
-        str.equalsIgnoreCase("y")
-
-      def isFalse =
-        str.equalsIgnoreCase("false") ||
-        str.equalsIgnoreCase("f") ||
-        str.equalsIgnoreCase("no") ||
-        str.equalsIgnoreCase("n")
-
-      if (isTrue) Right(true)
-      else if (isFalse) Right(false)
-      else Left(Error(str, s"invalid boolean value valid values are $truesStr and $falsesStr"))
+      (str.length: @switch) match {
+        case 1 =>
+          (str.charAt(0): @switch) match {
+            case 't' | 'T' | 'y' | 'Y' => RightTrue
+            case 'f' | 'F' | 'n' | 'N' => RightFalse
+            case _ => Left(Error(str, invalidReason))
+          }
+        case 2 =>
+          if (str.equalsIgnoreCase("no")) RightFalse
+          else Left(Error(str, invalidReason))
+        case 3 =>
+          if (str.equalsIgnoreCase("yes")) RightTrue
+          else Left(Error(str, invalidReason))
+        case 4 =>
+          if (str.equalsIgnoreCase("true")) RightTrue
+          else Left(Error(str, invalidReason))
+        case 5 =>
+          if (str.equalsIgnoreCase("false")) RightFalse
+          else Left(Error(str, invalidReason))
+        case _ =>
+          Left(Error(str, invalidReason))
+      }
     }
   }
 
@@ -72,7 +82,7 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
   given double: CsvFieldDecoder[Double] = instanceNumberFormat("double")(_.toDouble)
   given bigInt: CsvFieldDecoder[BigInt] = instanceNumberFormat("big int")(BigInt(_))
   given bigDecimal: CsvFieldDecoder[BigDecimal] = instanceNumberFormat("big decimal")(BigDecimal(_))
-  private def instanceNumberFormat[T](typeName: String)(to: String => T): CsvFieldDecoder[T] = instance { str =>
+  private inline def instanceNumberFormat[T](typeName: String)(inline to: String => T) = instance { str =>
     try {
       Right(to(str))
     } catch {
@@ -93,18 +103,17 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
   given zonedDateTime: CsvFieldDecoder[ZonedDateTime] =
     instanceDateTimeParse("date time with timezone", "2021-12-03T10:15:30+01:00[Europe/Paris]")(ZonedDateTime.parse(_))
 
-  private def instanceDateTimeParse[T](typeName: String, example: String)(parse: String => T): CsvFieldDecoder[T] =
-    instance { str =>
-      try {
-        Right(parse(str))
-      } catch {
-        case e: DateTimeParseException =>
-          val reason = Option(e.getCause)
-            .flatMap(c => Option(c.getMessage))
-            .getOrElse(s"invalid $typeName, expected a value such as $example")
-          Left(Error(str, reason))
-      }
+  private def instanceDateTimeParse[T](typeName: String, example: String)(parse: String => T) = instance { str =>
+    try {
+      Right(parse(str))
+    } catch {
+      case e: DateTimeParseException =>
+        val reason = Option(e.getCause)
+          .flatMap(c => Option(c.getMessage))
+          .getOrElse(s"invalid $typeName, expected a value such as $example")
+        Left(Error(str, reason))
     }
+  }
 
   given zoneId: CsvFieldDecoder[ZoneId] = instance { str =>
     try {
