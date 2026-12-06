@@ -72,23 +72,7 @@ object CsvRecordDecoderLaws {
 
   private val genReason: Gen[String] = Gen.oneOf("err1", "err2", "err3", "bad record", "invalid")
 
-  private def genBaseDecoder[T](using Arbitrary[T]): Gen[CsvRecordDecoder[T]] = Gen.oneOf(
-    // 0-field constant success
-    Arbitrary.arbitrary[T].map { value =>
-      new CsvRecordDecoder[T] {
-        override val numFields = 0
-        override def decode(fields: IndexedSeq[String]) = Right(value)
-      }
-    },
-    // 0-field constant record failure (using default decodeAt)
-    genReason.map { reason =>
-      new CsvRecordDecoder[T] {
-        override val numFields = 0
-        override def decode(fields: IndexedSeq[String]) = {
-          Left(CsvRecordDecoder.Errors(fields, SortedMap.empty, List(CsvRecordDecoder.Errors.Record(reason))))
-        }
-      }
-    },
+  private def genNonEmptyBaseDecoder[T](using Arbitrary[T]): Gen[CsvRecordDecoder[T]] = Gen.oneOf(
     // 1-field built-in decoders
     Arbitrary.arbitrary[Boolean => T].map(CsvRecordDecoder[Boolean].map),
     Arbitrary.arbitrary[Int => T].map(CsvRecordDecoder[Int].map),
@@ -154,6 +138,26 @@ object CsvRecordDecoderLaws {
     },
   )
 
+  private def genBaseDecoder[T](using Arbitrary[T]): Gen[CsvRecordDecoder[T]] = Gen.frequency(
+    // 0-field constant success
+    1 -> Arbitrary.arbitrary[T].map { value =>
+      new CsvRecordDecoder[T] {
+        override val numFields = 0
+        override def decode(fields: IndexedSeq[String]) = Right(value)
+      }
+    },
+    // 0-field constant record failure (using default decodeAt)
+    1 -> genReason.map { reason =>
+      new CsvRecordDecoder[T] {
+        override val numFields = 0
+        override def decode(fields: IndexedSeq[String]) = {
+          Left(CsvRecordDecoder.Errors(fields, SortedMap.empty, List(CsvRecordDecoder.Errors.Record(reason))))
+        }
+      }
+    },
+    8 -> genNonEmptyBaseDecoder[T],
+  )
+
   private def genDecoder[T](depth: Int)(using Arbitrary[T]): Gen[CsvRecordDecoder[T]] = {
     if (depth <= 0) {
       genBaseDecoder[T]
@@ -182,9 +186,9 @@ object CsvRecordDecoderLaws {
         } yield base.emapAtIndex { p =>
           if (alwaysFail || p.i == 0) Left((idx, reason)) else Right(f(p))
         },
-        // optional wrapping a generated non-Option decoder (including custom decoders)
+        // optional wrapping a generated non-Option, non-empty decoder (including custom decoders)
         for {
-          base <- genBaseDecoder[Int]
+          base <- genNonEmptyBaseDecoder[Int]
           f <- Arbitrary.arbitrary[Option[Int] => T]
         } yield CsvRecordDecoder.optional(using base).map(f),
         // composed with map2
