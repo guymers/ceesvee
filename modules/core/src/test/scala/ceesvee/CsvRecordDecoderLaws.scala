@@ -294,7 +294,7 @@ object CsvRecordDecoderLaws {
       val n = x.numFields
       sampleRows(n).forall(row => x.decode(row) === y.decode(row)) &&
       sampleDecodeAtInputs(n).forall { case (fields, offset) =>
-        x.decodeAt(fields, offset, n) === y.decodeAt(fields, offset, n)
+        x.decodeAt(fields, offset) === y.decodeAt(fields, offset)
       }
     }
   }
