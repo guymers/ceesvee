@@ -1,6 +1,5 @@
 package ceesvee
 
-import scala.annotation.switch
 import scala.annotation.tailrec
 import scala.collection.Factory
 import scala.collection.mutable
@@ -263,36 +262,34 @@ object CsvParser {
       var sliceStart = 0
 
       while (i < len) {
-        (concat.charAt(i): @switch) match {
-
-          case '"' =>
-            insideQuote = !insideQuote
+        val c = concat.charAt(i)
+        if (c > '"') {
+          i += 1
+        } else if (c == '"') {
+          insideQuote = !insideQuote
+          i += 1
+        } else if (c == '\n') {
+          if (insideQuote) {
             i += 1
-
-          case '\n' =>
-            if (insideQuote) {
-              i += 1
-            } else {
-              val _ = out.addOne(concat.substring(sliceStart, i))
-              i += 1
-              sliceStart = i
-            }
-
-          case '\r' =>
-            if (insideQuote) {
-              i += 1
-            } else if ((i + 1) == len) { // last char; previousCarriageReturn set later
-              i += 1
-            } else if (concat.charAt(i + 1) == '\n') {
-              val _ = out.addOne(concat.substring(sliceStart, i))
-              i += 2
-              sliceStart = i
-            } else {
-              i += 1
-            }
-
-          case _ =>
+          } else {
+            val _ = out.addOne(concat.substring(sliceStart, i))
             i += 1
+            sliceStart = i
+          }
+        } else if (c == '\r') {
+          if (insideQuote) {
+            i += 1
+          } else if ((i + 1) == len) { // last char; previousCarriageReturn set later
+            i += 1
+          } else if (concat.charAt(i + 1) == '\n') {
+            val _ = out.addOne(concat.substring(sliceStart, i))
+            i += 2
+            sliceStart = i
+          } else {
+            i += 1
+          }
+        } else {
+          i += 1
         }
       }
 
@@ -334,7 +331,9 @@ object CsvParser {
 
     while (i < len) {
       val char = line.charAt(i)
-      if (char == delimiter && !insideQuote) {
+      if (char > ',') {
+        i += 1
+      } else if (char == delimiter && !insideQuote) {
         fields.addOne(extractField(line, sliceStart, i, quoteCount, trim))
         i += 1
         sliceStart = i
@@ -366,18 +365,18 @@ object CsvParser {
       var s = start
       var e = end
       if (trim == Options.Trim.True || trim == Options.Trim.Start) {
-        while (s < e && Character.isWhitespace(line.charAt(s))) s += 1
+        while (s < e && isWhitespace(line.charAt(s))) s += 1
       }
       if (trim == Options.Trim.True || trim == Options.Trim.End) {
-        while (e > s && Character.isWhitespace(line.charAt(e - 1))) e -= 1
+        while (e > s && isWhitespace(line.charAt(e - 1))) e -= 1
       }
       if (s == e) "" else line.substring(s, e)
     } else {
       // always ignore whitespace around a quoted cell
       var ts = start
       var te = end
-      while (ts < te && Character.isWhitespace(line.charAt(ts))) ts += 1
-      while (te > ts && Character.isWhitespace(line.charAt(te - 1))) te -= 1
+      while (ts < te && isWhitespace(line.charAt(ts))) ts += 1
+      while (te > ts && isWhitespace(line.charAt(te - 1))) te -= 1
 
       if (te - ts >= 2 && line.charAt(ts) == '"' && line.charAt(te - 1) == '"') {
         val innerStart = ts + 1
@@ -406,4 +405,13 @@ object CsvParser {
   private[ceesvee] def trimStringAndUnescape(options: Options, str: String): String = {
     extractField(str, 0, str.length, quoteCount = -1, options.trim)
   }
+
+  // All ASCII whitespace is <= ' '; the first non-ASCII Character.isWhitespace code point is U+1680.
+  private[ceesvee] inline def isWhitespace(c: Char): Boolean =
+    if (c > ' ') c >= 0x1680 && Character.isWhitespace(c)
+    else c == ' ' || (c >= '\t' && c <= '\r') || c >= 0x1c
+
+  private[ceesvee] inline def isAsciiWhitespace(b: Byte): Boolean =
+    b <= ' ' && b >= 0 &&
+    (b == ' ' || (b >= '\t' && b <= '\r') || b >= 0x1c)
 }

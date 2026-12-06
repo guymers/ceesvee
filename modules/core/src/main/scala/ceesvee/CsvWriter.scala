@@ -1,7 +1,5 @@
 package ceesvee
 
-import scala.annotation.switch
-
 object CsvWriter {
 
   /**
@@ -76,8 +74,8 @@ object CsvWriter {
 
   def needsQuoting(s: String): Boolean = {
     s.nonEmpty && (
-      Character.isWhitespace(s.charAt(0)) ||
-      Character.isWhitespace(s.charAt(s.length - 1)) ||
+      CsvParser.isWhitespace(s.charAt(0)) ||
+      CsvParser.isWhitespace(s.charAt(s.length - 1)) ||
       containsSpecialCharacter(s)
     )
   }
@@ -113,6 +111,8 @@ object CsvWriter {
     val _ = builder.append('"')
   }
 
+  private val SpecialCharMask: Long = (1L << '\n') | (1L << '\r') | (1L << '"') | (1L << ',')
+
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def containsSpecialCharacter(s: String): Boolean = {
     val len = s.length
@@ -120,14 +120,12 @@ object CsvWriter {
     var contains = false
 
     while (i < len) {
-      (s.charAt(i): @switch) match {
-
-        case '"' | ',' | '\n' | '\r' =>
-          contains = true
-          i = len
-
-        case _ =>
-          i += 1
+      val c = s.charAt(i)
+      if (c <= ',' && ((SpecialCharMask & (1L << c)) != 0L)) {
+        contains = true
+        i = len
+      } else {
+        i += 1
       }
     }
 
