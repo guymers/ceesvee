@@ -2,10 +2,14 @@ package ceesvee
 
 import zio.Chunk
 import zio.ZIO
+import zio.test.Assertion
 import zio.test.Gen
 import zio.test.ZIOSpecDefault
+import zio.test.assert
 import zio.test.assertTrue
 import zio.test.check
+
+import scala.util.Try
 
 object CsvParserSpec extends ZIOSpecDefault
   with CsvParserParserSuite
@@ -52,9 +56,76 @@ object CsvParserSpec extends ZIOSpecDefault
     test("next throws NoSuchElementException when exhausted") {
       val it = CsvParser.parse[List](List("a,b").iterator, CsvParser.Options.Defaults)
       val _ = it.next()
-      ZIO.attempt(it.next()).either.map { result =>
-        assertTrue(result.swap.exists(_.isInstanceOf[NoSuchElementException]))
+      assert(it.next())(Assertion.throwsA[NoSuchElementException])
+    },
+    test("fails immediately on oversized terminated line in same chunk and exhausts iterator") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val it = CsvParser.parse[List](Iterator("a,b\nabcd\ne,f", "g,h"), options)
+      assertTrue(it.hasNext) &&
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3))) &&
+      assertTrue(!it.hasNext) &&
+      assert(it.next())(Assertion.throwsA[NoSuchElementException])
+    },
+    test("fails on oversized leftover without pulling next chunk") {
+      var pulled = 0
+      val chunks = new Iterator[String] {
+        override def hasNext = pulled < 2
+        override def next() = {
+          pulled += 1
+          if (pulled == 1) "a,b\nabcd" else throw new AssertionError("pulled second chunk")
+        }
       }
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val it = CsvParser.parse[List](chunks, options)
+      assertTrue(it.hasNext) &&
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3))) &&
+      assertTrue(!it.hasNext) &&
+      assertTrue(pulled == 1)
+    },
+    test("fails on oversized leftover without pulling next chunk when skipping blank rows") {
+      var pulled = 0
+      val chunks = new Iterator[String] {
+        override def hasNext = pulled < 2
+        override def next() = {
+          pulled += 1
+          if (pulled == 1) "a,b\n\nabcd" else throw new AssertionError("pulled second chunk")
+        }
+      }
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3, skipBlankRows = true)
+      val it = CsvParser.parse[List](chunks, options)
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3))) &&
+      assertTrue(!it.hasNext) &&
+      assertTrue(pulled == 1)
+    },
+    test("fails on oversized single-chunk leftover without pulling next chunk") {
+      var pulled = 0
+      val chunks = new Iterator[String] {
+        override def hasNext = pulled < 2
+        override def next() = {
+          pulled += 1
+          if (pulled == 1) "abcd" else throw new AssertionError("pulled second chunk")
+        }
+      }
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val it = CsvParser.parse[List](chunks, options)
+      assertTrue(Try(it.next()).failed.toOption.contains(CsvParser.Error.LineTooLong(3))) &&
+      assertTrue(!it.hasNext) &&
+      assertTrue(pulled == 1)
+    },
+    test("hasNext does not eagerly pull next chunk when a valid leftover is buffered") {
+      var pulled = 0
+      val chunks = new Iterator[String] {
+        override def hasNext = pulled < 2
+        override def next() = {
+          pulled += 1
+          if (pulled == 1) "a,b\nc,d" else throw new AssertionError("pulled second chunk")
+        }
+      }
+      val it = CsvParser.parse[List](chunks, CsvParser.Options.Defaults)
+      assertTrue(it.hasNext) &&
+      assertTrue(it.next() == List("a", "b")) &&
+      assertTrue(it.hasNext) &&
+      assertTrue(pulled == 1)
     },
   )
 
@@ -69,6 +140,37 @@ object CsvParserSpec extends ZIOSpecDefault
       assertTrue(state.insideQuoteIndex == -1) &&
       assertTrue(nearMinLines == List("a,b", "c,d")) &&
       assertTrue(nearMinState.insideQuoteIndex == -1)
+    },
+    test("handles empty leftover with previousCarriageReturn set") {
+      val (state, lines) = CsvParser.splitStrings(
+        List("a,b\n"),
+        CsvParser.State(leftover = "", insideQuoteIndex = -1, previousCarriageReturn = true),
+      )
+      assertTrue(lines == List("a,b")) &&
+      assertTrue(state.leftover == "")
+    },
+    test("negative maximumLineLength is rejected") {
+      assert(CsvParser.Options.Defaults.copy(maximumLineLength = -1))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(CsvReader.Options.Defaults.copy(maximumLineLength = -1))(Assertion.throwsA[IllegalArgumentException])
+    },
+    test("splitStringsWithLimit stops early on multi-string chunk exceeding limit") {
+      var pulled = 0
+      val strings = new Iterable[String] {
+        override def iterator: Iterator[String] = Iterator.fill(1000) {
+          pulled += 1
+          if (pulled <= 2) "ab" else throw new AssertionError("pulled past limit")
+        }
+      }
+      val result = CsvParser.splitStringsWithLimit[List](strings, CsvParser.State.initial, maxLineLength = 3)
+      assertTrue(result.isEmpty, pulled == 2)
+    },
+    test("splitStringsWithLimit returns None on oversized leftover, oversized input state, or oversized line") {
+      val r1 = CsvParser.splitStringsWithLimit[List](List("ab", "cd"), CsvParser.State.initial, maxLineLength = 3)
+      val r2 = CsvParser.splitStringsWithLimit[List](List("a,b\n" + "x" * 1000), CsvParser.State.initial, maxLineLength = 3)
+      val oversizedState = CsvParser.State(leftover = "abcd", insideQuoteIndex = -1, previousCarriageReturn = false)
+      val r3 = CsvParser.splitStringsWithLimit[List](List.empty[String], oversizedState, maxLineLength = 3)
+      val r4 = CsvParser.splitStringsWithLimit[List](List("a,b\nabcd\ne,f\n"), CsvParser.State.initial, maxLineLength = 3)
+      assertTrue(r1.isEmpty, r2.isEmpty, r3.isEmpty, r4.isEmpty)
     },
   )
 
@@ -174,6 +276,24 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
         val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
         parseChunks(List("\"ab\r", "\n\""), options).either.map { result =>
           assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+      },
+      test("maximumLineLength of 0 allows empty lines and rejects non-empty lines") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 0)
+        for {
+          emptyLine <- parseChunks(List("\n"), options)
+          singleCrLf <- parseChunks(List("\r\n"), options)
+          splitCrLf <- parseChunks(List("\r", "\n"), options)
+          trailingCr <- parseChunks(List("\r"), options).either
+          nonEmpty <- parseChunks(List("a"), options).either
+        } yield {
+          assertTrue(
+            emptyLine == Chunk(List("")),
+            singleCrLf == Chunk(List("")),
+            splitCrLf == Chunk(List("")),
+            trailingCr == Left(CsvParser.Error.LineTooLong(0)),
+            nonEmpty == Left(CsvParser.Error.LineTooLong(0)),
+          )
         }
       },
     ),

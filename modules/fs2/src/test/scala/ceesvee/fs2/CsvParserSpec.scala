@@ -12,18 +12,53 @@ object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
 
   override val spec = suite("CsvParser")(
     parserSuite,
-    test("emits valid lines before failing on oversized leftover") {
+    test("fails on oversized leftover without pulling next chunk") {
       val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
-      Stream
-        .emit("a,b\nabcd")
-        .covary[Task]
+      val stream = (Stream.emit("a,b\nabcd") ++ Stream.never[Task]).covary[Task]
+      stream
         .through(Fs2CsvParser.parse(options))
-        .take(1)
-        .map(_.toList)
         .compile
-        .toList
-        .map { result =>
-          assertTrue(result == List(List("a", "b")))
+        .drain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+    test("fails on oversized terminated line without pulling next chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val stream = (Stream.emit("a,b\nabcd\ne,f") ++ Stream.never[Task]).covary[Task]
+      stream
+        .through(Fs2CsvParser.parse(options))
+        .compile
+        .drain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+    test("fails fast on multi-string chunk exceeding maximum line length") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      var accessed = 0
+      val seq = new scala.collection.immutable.IndexedSeq[String] {
+        override def length: Int = 1000
+        override def apply(i: Int): String = {
+          accessed += 1
+          if (i == 0) "a,b\n"
+          else if (i <= 2) "ab"
+          else throw new AssertionError(s"accessed index ${i.toString}")
+        }
+      }
+      val stream = (Stream.chunk(fs2.Chunk.from(seq)) ++ Stream.never[Task]).covary[Task]
+      stream
+        .through(Fs2CsvParser.parse(options))
+        .compile
+        .drain
+        .either
+        .map { failed =>
+          assertTrue(
+            failed == Left(CsvParser.Error.LineTooLong(3)),
+            accessed == 3,
+          )
         }
     },
   )

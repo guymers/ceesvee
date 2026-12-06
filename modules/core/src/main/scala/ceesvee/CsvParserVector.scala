@@ -45,42 +45,35 @@ object CsvParserVector {
   private def splitLines(in: Iterator[Array[Byte]], options: Options): Iterator[Array[Byte]] = new SplitLinesVectorIterator(in, options)
   private final class SplitLinesVectorIterator(in: Iterator[Array[Byte]], options: Options) extends Iterator[Array[Byte]] {
     // empty chunk has no line and would otherwise be returned as one at EOF
-    private val chunks = in.filter(_.nonEmpty)
+    private var chunks = in.filter(_.nonEmpty)
     private val toOutput = mutable.Queue.empty[Array[Byte]]
     private var state = State.initial
 
-    override def hasNext = toOutput.nonEmpty || chunks.hasNext || state.leftover.nonEmpty
+    override def hasNext = toOutput.nonEmpty || state.leftover.nonEmpty || chunks.hasNext
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
         toOutput.dequeue()
-      } else {
-        val leftover = state.leftover
-        if (!chunks.hasNext) {
-          if (leftover.length > options.maximumLineLength) {
-            throw Error.LineTooLong(options.maximumLineLength)
-          } else if (leftover.nonEmpty) {
-            state = State.initial
-            leftover
-          } else {
-            throw new NoSuchElementException("next on empty iterator")
-          }
+      } else if (chunks.hasNext) {
+        val newState = splitBytesInto(chunks.next(), state, toOutput)
+        if (newState.pendingLineLength > options.maximumLineLength || toOutput.exists(_.length > options.maximumLineLength)) {
+          toOutput.clear()
+          state = State.initial
+          chunks = Iterator.empty
+          throw Error.LineTooLong(options.maximumLineLength)
         } else {
-          if (state.pendingLineLength > options.maximumLineLength) {
-            throw Error.LineTooLong(options.maximumLineLength)
-          }
-
-          val bytes = chunks.next()
-          val newState = splitBytesInto(bytes, state, toOutput)
-          toOutput.foreach { line =>
-            if (line.length > options.maximumLineLength) {
-              toOutput.clear()
-              throw Error.LineTooLong(options.maximumLineLength)
-            }
-          }
           state = newState
           next()
         }
+      } else if (state.leftover.length > options.maximumLineLength) {
+        state = State.initial
+        throw Error.LineTooLong(options.maximumLineLength)
+      } else if (state.leftover.nonEmpty) {
+        val leftover = state.leftover
+        state = State.initial
+        leftover
+      } else {
+        throw new NoSuchElementException("next on empty iterator")
       }
     }
   }

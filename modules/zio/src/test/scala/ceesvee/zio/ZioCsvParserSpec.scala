@@ -1,13 +1,60 @@
 package ceesvee.zio
 
 import ceesvee.CsvParser
+import zio.Chunk
 import zio.stream.ZStream
 import zio.test.ZIOSpecDefault
+import zio.test.assertTrue
 
 object ZioCsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
 
   override val spec = suite("ZioCsvParser")(
     parserSuite,
+    test("fails on oversized leftover without pulling next chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val stream = ZStream.succeed("a,b\nabcd") ++ ZStream.never
+      stream
+        .via(ZioCsvParser.parse(options))
+        .runDrain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+    test("fails on oversized terminated line without pulling next chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val stream = ZStream.succeed("a,b\nabcd\ne,f") ++ ZStream.never
+      stream
+        .via(ZioCsvParser.parse(options))
+        .runDrain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+    test("fails with LineTooLong before a subsequent upstream error") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val stream: ZStream[Any, Any, String] = ZStream.succeed("a,b\nabcd\ne,f") ++ ZStream.fail("upstream")
+      stream
+        .via(ZioCsvParser.parse(options))
+        .runDrain
+        .either
+        .map { result =>
+          assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
+    test("fails fast on multi-string chunk exceeding maximum line length") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val chunk = Chunk.fromIterable("a,b\n" :: List.fill(1000)("ab"))
+      val stream = ZStream.fromChunk(chunk) ++ ZStream.never
+      stream
+        .via(ZioCsvParser.parse(options))
+        .runDrain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {
