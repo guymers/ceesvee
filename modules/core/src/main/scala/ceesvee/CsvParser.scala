@@ -255,33 +255,19 @@ object CsvParser {
     } else {
       val leftover = state.leftover
       val concat = if (leftover.isEmpty) string else leftover.concat(string)
-      var insideQuoteIndex = state.insideQuoteIndex
-      var insideQuote = false
+      val len = concat.length
+      var insideQuote = state.insideQuoteIndex >= 0
       var i =
-        if (insideQuoteIndex >= 0) insideQuoteIndex
-        else if (state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
+        if (!insideQuote && state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
         else leftover.length
       var sliceStart = 0
 
-      while (i < concat.length) {
+      while (i < len) {
         (concat.charAt(i): @switch) match {
 
           case '"' =>
-            if (insideQuote) {
-              if ((i + 1) == concat.length) { // last char
-                i += 1 // not enough information
-              } else if (concat.charAt(i + 1) == '"') { // escaped quote
-                i += 2
-              } else {
-                insideQuote = false
-                insideQuoteIndex = -1
-                i += 1
-              }
-            } else {
-              insideQuote = true
-              insideQuoteIndex = i
-              i += 1
-            }
+            insideQuote = !insideQuote
+            i += 1
 
           case '\n' =>
             if (insideQuote) {
@@ -295,7 +281,7 @@ object CsvParser {
           case '\r' =>
             if (insideQuote) {
               i += 1
-            } else if ((i + 1) == concat.length) { // last char; previousCarriageReturn set later
+            } else if ((i + 1) == len) { // last char; previousCarriageReturn set later
               i += 1
             } else if (concat.charAt(i + 1) == '\n') {
               val _ = out.addOne(concat.substring(sliceStart, i))
@@ -310,9 +296,9 @@ object CsvParser {
         }
       }
 
-      val nextInsideQuoteIndex = if (insideQuote) insideQuoteIndex - sliceStart else -1
-      val nextPreviousCarriageReturn = concat.charAt(i - 1) == '\r'
-      val nextLeftover = concat.substring(sliceStart, concat.length)
+      val nextInsideQuoteIndex = if (insideQuote) 0 else -1
+      val nextPreviousCarriageReturn = concat.charAt(len - 1) == '\r'
+      val nextLeftover = concat.substring(sliceStart, len)
       State(
         nextLeftover,
         insideQuoteIndex = nextInsideQuoteIndex,
