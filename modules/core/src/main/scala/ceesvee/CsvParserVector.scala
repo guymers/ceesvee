@@ -2,7 +2,6 @@ package ceesvee
 
 import java.nio.charset.StandardCharsets
 import jdk.incubator.vector.ByteVector
-import jdk.incubator.vector.VectorMask
 import scala.annotation.tailrec
 import scala.collection.Factory
 import scala.collection.mutable
@@ -141,18 +140,16 @@ object CsvParserVector {
         ByteVector.fromArray(ByteVectorSpecies, bytes, i)
       }
 
-      val quotes = vector.eq(Quote)
-      val quoteMask = VectorMask.fromLong(vector.species(), setAllBitsBetweenQuotes(quotes.toLong, insideQuote))
-      insideQuote = (quotes.trueCount() + (if (insideQuote) 1 else 0)) % 2 == 1
+      val quotes = vector.eq(Quote).toLong
+      val quoteMask = setAllBitsBetweenQuotes(quotes, insideQuote)
+      if ((java.lang.Long.bitCount(quotes) & 1) != 0) insideQuote = !insideQuote
 
-      val crChars = vector.eq(CarriageReturn)
-      val crIgnoringWithinQuotes = crChars.andNot(crChars.and(quoteMask))
-      val nlChars = vector.eq(NewLine)
-      val nlIgnoringWithinQuotes = nlChars.andNot(nlChars.and(quoteMask))
+      val crIgnoringWithinQuotes = vector.eq(CarriageReturn).toLong & ~quoteMask
+      var nlIgnoringWithinQuotes = vector.eq(NewLine).toLong & ~quoteMask
 
       /* \ = \r, | = \n
           a\|b\c|"d\|e"|f
-          000000010000100 = quoteChars
+          000000010000100 = quotes
           000000011111100 = quoteMask
           010010000100000 = crChars
           010010000000000 = crIgnoringWithinQuotes
@@ -160,12 +157,11 @@ object CsvParserVector {
           001000100000010 = nlIgnoringWithinQuotes
        */
 
-      var nlIgnoringWithinQuotesBitSet = nlIgnoringWithinQuotes.toLong
-      while (java.lang.Long.bitCount(nlIgnoringWithinQuotesBitSet) > 0) {
-        val r = java.lang.Long.numberOfTrailingZeros(nlIgnoringWithinQuotesBitSet)
-        nlIgnoringWithinQuotesBitSet = nlIgnoringWithinQuotesBitSet ^ java.lang.Long.lowestOneBit(nlIgnoringWithinQuotesBitSet)
+      while (nlIgnoringWithinQuotes != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(nlIgnoringWithinQuotes)
+        nlIgnoringWithinQuotes &= nlIgnoringWithinQuotes - 1L
 
-        val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && crIgnoringWithinQuotes.laneIsSet(r - 1))
+        val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && ((crIgnoringWithinQuotes & (1L << (r - 1))) != 0L))
 
         val sliceTo = i + r
         val crFromPreviousChunk = i == 0 && r == 0 && isPrevCr
@@ -184,7 +180,7 @@ object CsvParserVector {
       }
 
       val vectorLength = Math.min(ByteVectorSpecies.length, bytes.length - i)
-      prevCarriageReturn = crIgnoringWithinQuotes.laneIsSet(vectorLength - 1)
+      prevCarriageReturn = (crIgnoringWithinQuotes & (1L << (vectorLength - 1))) != 0L
       i = i + ByteVectorSpecies.length
     }
 
@@ -224,25 +220,22 @@ object CsvParserVector {
         ByteVector.fromArray(ByteVectorSpecies, bytes, i)
       }
 
-      val quotes = vector.eq(Quote)
-      val quoteMask = VectorMask.fromLong(vector.species(), setAllBitsBetweenQuotes(quotes.toLong, insideQuote))
-      insideQuote = (quotes.trueCount() + (if (insideQuote) 1 else 0)) % 2 == 1
+      val quotes = vector.eq(Quote).toLong
+      val quoteMask = setAllBitsBetweenQuotes(quotes, insideQuote)
+      if ((java.lang.Long.bitCount(quotes) & 1) != 0) insideQuote = !insideQuote
 
-      val delimiterChars = vector.eq(delimiter)
-      val delimiterIgnoringWithinQuotes = delimiterChars.andNot(delimiterChars.and(quoteMask))
+      var delimiterIgnoringWithinQuotes = vector.eq(delimiter).toLong & ~quoteMask
 
       /*
           a,"b""c","d,e","",f
-          0010110101000101100 = quoteChars
+          0010110101000101100 = quotes
           0100000010010010010 = commaChars
           0100000010000010010 = commaIgnoringWithinQuotes
        */
 
-      var delimiterIgnoringWithinQuotesBitSet = delimiterIgnoringWithinQuotes.toLong
-      while (java.lang.Long.bitCount(delimiterIgnoringWithinQuotesBitSet) > 0) {
-        val r = java.lang.Long.numberOfTrailingZeros(delimiterIgnoringWithinQuotesBitSet)
-        delimiterIgnoringWithinQuotesBitSet =
-          delimiterIgnoringWithinQuotesBitSet ^ java.lang.Long.lowestOneBit(delimiterIgnoringWithinQuotesBitSet)
+      while (delimiterIgnoringWithinQuotes != 0L) {
+        val r = java.lang.Long.numberOfTrailingZeros(delimiterIgnoringWithinQuotes)
+        delimiterIgnoringWithinQuotes &= delimiterIgnoringWithinQuotes - 1L
 
         val sliceTo = i + r
         val str = handleField(bytes, sliceStart, sliceTo, options)
