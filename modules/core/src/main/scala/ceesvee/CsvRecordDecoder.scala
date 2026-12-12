@@ -3,6 +3,7 @@ package ceesvee
 import ceesvee.util.<:!<
 
 import scala.collection.immutable.SortedMap
+import scala.collection.mutable
 import scala.util.control.NoStackTrace
 
 trait CsvRecordDecoder[A] { self =>
@@ -12,15 +13,45 @@ trait CsvRecordDecoder[A] { self =>
   /**
    * Decode `numFields` fields starting at `offset`.
    *
-   * The default implementation copies the slice. Implementations that would
-   * otherwise copy on every field should override this.
+   * The default implementation copies the slice and intercepts internal
+   * `MissingField` sentinels so custom decoders never see them as empty
+   * strings. Implementations that would otherwise copy on every field should
+   * override this.
    */
-  private[ceesvee] def decodeAt(
-    fields: IndexedSeq[String],
-    offset: Int,
-  ): Either[CsvRecordDecoder.Errors, A] = decode(fields.slice(offset, offset + numFields)) match {
-    case r @ Right(_) => r
-    case Left(err) => Left(err.withRaw(fields))
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.MutableDataStructures",
+    "org.wartremover.warts.SeqApply",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
+  private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int): Either[CsvRecordDecoder.Errors, A] = {
+    val sliceEnd = offset + numFields
+    val presentEnd = math.min(sliceEnd, fields.length)
+    var missing: Option[mutable.Builder[(Int, CsvRecordDecoder.Errors.Field), SortedMap[Int, CsvRecordDecoder.Errors.Field]]] = None
+    var i = offset
+    while (i < presentEnd) {
+      if (fields(i) eq CsvRecordDecoder.MissingField) {
+        val builder = missing.getOrElse {
+          val b = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
+          missing = Some(b)
+          b
+        }
+        val _ = builder.addOne((i - offset, CsvRecordDecoder.Errors.Field.Missing))
+      }
+      i += 1
+    }
+
+    missing match {
+      case Some(builder) =>
+        var j = presentEnd
+        while (j < sliceEnd) {
+          val _ = builder.addOne((j - offset, CsvRecordDecoder.Errors.Field.Missing))
+          j += 1
+        }
+        Left(CsvRecordDecoder.Errors(fields, builder.result(), Nil))
+      case None =>
+        decode(fields.slice(offset, sliceEnd)).left.map(_.withRaw(fields))
+    }
   }
 
   final def map[B](f: A => B): CsvRecordDecoder[B] = new CsvRecordDecoder[B] {
