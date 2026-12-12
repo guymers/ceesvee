@@ -210,6 +210,53 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         ))) &&
         assertTrue(h.decode(Vector("", "val", "")) == Right(Outer("val", None)))
+      } ::
+      test("custom decoder does not see missing field as empty string") {
+        val custom = new CsvRecordDecoder[(String, String)] {
+          override val numFields = 2
+          override def decode(fields: IndexedSeq[String]) = {
+            if (fields.length < 2) {
+              Left(CsvRecordDecoder.Errors(fields, SortedMap(1 -> CsvRecordDecoder.Errors.Field.Missing), Nil))
+            } else if (fields(0).isEmpty) {
+              Left(CsvRecordDecoder.Errors(
+                fields,
+                SortedMap.empty,
+                List(CsvRecordDecoder.Errors.Record("first cannot be empty")),
+              ))
+            } else {
+              Right((fields(0), fields(1)))
+            }
+          }
+        }
+
+        val h = CsvHeader.create(::("a", List("b")))(using custom)
+          .create(List("b", "a")).toOption.get
+
+        val composed = custom.product(CsvRecordDecoder[Int])
+        val composedHeader = CsvHeader.create(::("a", List("b", "c")))(using composed)
+          .create(List("b", "c", "a")).toOption.get
+
+        assertTrue(h.decode(Vector("valB")) == Left(CsvHeader.Errors(
+          Map("b" -> "valB"),
+          SortedMap("a" -> CsvRecordDecoder.Errors.Field.Missing),
+          Nil,
+        ))) &&
+        assertTrue(h.decode(Vector("valB", "")) == Left(CsvHeader.Errors(
+          Map("a" -> "", "b" -> "valB"),
+          SortedMap.empty,
+          List(CsvRecordDecoder.Errors.Record("first cannot be empty")),
+        ))) &&
+        assertTrue(composedHeader.decode(Vector("valB", "nope")) == Left(CsvHeader.Errors(
+          Map("b" -> "valB", "c" -> "nope"),
+          SortedMap(
+            "a" -> CsvRecordDecoder.Errors.Field.Missing,
+            "c" -> CsvRecordDecoder.Errors.Field.Invalid(CsvFieldDecoder.Error(
+              "nope",
+              "invalid numeric value, required int",
+            )),
+          ),
+          Nil,
+        )))
       } :: Nil
     }*),
     suite("from tuple")(
