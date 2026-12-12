@@ -247,18 +247,30 @@ object CsvParser {
       None
     } else {
       val builder = f.newBuilder
+      var lineTooLong = false
+      val limitedOut = new mutable.Growable[String] {
+        override def addOne(elem: String) = {
+          if (elem.length > maxLineLength) {
+            lineTooLong = true
+          } else if (!lineTooLong) {
+            val _ = builder.addOne(elem)
+          }
+          this
+        }
+        override def clear() = builder.clear()
+        override def knownSize = builder.knownSize
+      }
       var currentState = state
 
       val it = strings.iterator
-      while (it.hasNext && currentState.pendingLineLength <= maxLineLength) {
-        currentState = splitString(it.next(), currentState, builder)
+      while (it.hasNext && !lineTooLong && currentState.pendingLineLength <= maxLineLength) {
+        currentState = splitString(it.next(), currentState, limitedOut)
       }
 
-      val lines = builder.result()
-      if (currentState.pendingLineLength > maxLineLength || lines.exists(_.length > maxLineLength)) {
+      if (lineTooLong || currentState.pendingLineLength > maxLineLength) {
         None
       } else {
-        Some((currentState, lines))
+        Some((currentState, builder.result()))
       }
     }
   }
