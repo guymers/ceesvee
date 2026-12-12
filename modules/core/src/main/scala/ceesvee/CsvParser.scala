@@ -96,9 +96,33 @@ object CsvParser {
   }
 
   def ignoreLine(line: String, options: Options): Boolean = {
-    val l = options.trim.strip(line)
+    val l = options.delimiter match {
+      case Options.Delimiter.Comma => options.trim.strip(line)
+      case Options.Delimiter.Tab => stripLineExcludingTab(line, options.trim)
+    }
     ignoreTrimmedLine(l, options)
   }
+
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private def stripLineExcludingTab(line: String, trim: Options.Trim): String = {
+    if (trim == Options.Trim.False) {
+      line
+    } else {
+      var s = 0
+      var e = line.length
+      if (trim == Options.Trim.True || trim == Options.Trim.Start) {
+        while (s < e && isNonTabWhitespace(line.charAt(s))) s += 1
+      }
+      if (trim == Options.Trim.True || trim == Options.Trim.End) {
+        while (e > s && isNonTabWhitespace(line.charAt(e - 1))) e -= 1
+      }
+      if (s == 0 && e == line.length) line
+      else if (s == e) ""
+      else line.substring(s, e)
+    }
+  }
+
+  private inline def isNonTabWhitespace(c: Char): Boolean = c != '\t' && isWhitespace(c)
 
   private[ceesvee] def ignoreTrimmedLine(line: String, options: Options): Boolean = {
     isBlank(line, options) || isComment(line, options)

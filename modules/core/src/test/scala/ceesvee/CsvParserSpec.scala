@@ -402,6 +402,48 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
             ))
           }
         },
+        test("tab delimiter retains rows with empty first field before comment prefix") {
+          val base = CsvParser.Options.Defaults.copy(
+            commentPrefix = Some("#"),
+            delimiter = CsvParser.Options.Delimiter.Tab,
+          )
+          val input = List("a\tb", "#comment", "  #indented", "\t#value", " \t#spaced", "c\td")
+          for {
+            trimTrue <- parse(input, base.copy(trim = CsvParser.Options.Trim.True))
+            trimStart <- parse(input, base.copy(trim = CsvParser.Options.Trim.Start))
+            trimEnd <- parse(input, base.copy(trim = CsvParser.Options.Trim.End))
+            trimFalse <- parse(input, base.copy(trim = CsvParser.Options.Trim.False))
+          } yield {
+            assertTrue(
+              trimTrue == Chunk(
+                List("a", "b"),
+                List("", "#value"),
+                List("", "#spaced"),
+                List("c", "d"),
+              ),
+              trimStart == Chunk(
+                List("a", "b"),
+                List("", "#value"),
+                List("", "#spaced"),
+                List("c", "d"),
+              ),
+              trimEnd == Chunk(
+                List("a", "b"),
+                List("  #indented"),
+                List("", "#value"),
+                List("", "#spaced"),
+                List("c", "d"),
+              ),
+              trimFalse == Chunk(
+                List("a", "b"),
+                List("  #indented"),
+                List("", "#value"),
+                List(" ", "#spaced"),
+                List("c", "d"),
+              ),
+            )
+          }
+        },
       ) :: Nil
     }),
     suite("skip blank rows")({
@@ -468,6 +510,26 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
             assertTrue(
               startResult == Chunk.empty,
               endResult == Chunk.empty,
+            )
+          }
+        },
+        test("tab delimiter retains tab-only rows and skips non-tab blank rows") {
+          val base = CsvParser.Options.Defaults.copy(
+            skipBlankRows = true,
+            delimiter = CsvParser.Options.Delimiter.Tab,
+          )
+          val input = List("", " ", "\u2003", "\t", "\t\t", " \t ")
+          for {
+            trimTrue <- parse(input, base.copy(trim = CsvParser.Options.Trim.True))
+            trimStart <- parse(input, base.copy(trim = CsvParser.Options.Trim.Start))
+            trimEnd <- parse(input, base.copy(trim = CsvParser.Options.Trim.End))
+            trimFalse <- parse(input, base.copy(trim = CsvParser.Options.Trim.False))
+          } yield {
+            assertTrue(
+              trimTrue == Chunk(List("", ""), List("", "", ""), List("", "")),
+              trimStart == Chunk(List("", ""), List("", "", ""), List("", "")),
+              trimEnd == Chunk(List("", ""), List("", "", ""), List("", "")),
+              trimFalse == Chunk(List(" "), List("\u2003"), List("", ""), List("", "", ""), List(" ", " ")),
             )
           }
         },
