@@ -18,6 +18,9 @@ ThisBuild / scmInfo := Some(ScmInfo(uri("https://github.com/guymers/ceesvee"), "
 scalaVersion := "3.3.9"
 versionScheme := Some("pvp")
 
+// need to stay on an LTS version
+dependencyUpdatesFilter -= moduleFilter(organization = "org.scala-lang", name = "scala3-library")
+
 scalacOptions ++= Seq(
   "-deprecation",
   "-encoding", "UTF-8",
