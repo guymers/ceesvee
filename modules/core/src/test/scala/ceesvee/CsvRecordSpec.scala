@@ -342,6 +342,134 @@ object CsvRecordSpec extends ZIOSpecDefault {
         illTyped(""" CsvRecordEncoder[Option[Option[Test]]] """)
         assertCompletes
       },
+      test("respects custom CsvFieldDecoder for cached primitive types") {
+        given CsvFieldDecoder[Boolean] = CsvFieldDecoder.instance {
+          case "1" => Right(true)
+          case "0" => Right(false)
+          case s => Left(CsvFieldDecoder.Error(s, "expected 0 or 1"))
+        }
+        given CsvFieldDecoder[Int] = CsvFieldDecoder.int.map(_ * 10)
+        given CsvFieldDecoder[String] = CsvFieldDecoder.string.map(_.toUpperCase)
+
+        case class CustomRow(flag: Boolean, optFlag: Option[Boolean], count: Int, name: String) derives CsvRecordDecoder
+
+        val decoded = CsvRecordDecoder[CustomRow].decode(Vector("1", "0", "3", "abc"))
+        val decodedNone = CsvRecordDecoder[CustomRow].decode(Vector("0", "", "2", "hi"))
+        val invalid = CsvRecordDecoder[CustomRow].decode(Vector("true", "", "2", "hi"))
+
+        assertTrue(decoded == Right(CustomRow(true, Some(false), 30, "ABC"))) &&
+        assertTrue(decodedNone == Right(CustomRow(false, None, 20, "HI"))) &&
+        assertTrue(invalid.isLeft)
+      },
+      test("respects custom CsvFieldEncoder for cached primitive types") {
+        given CsvFieldEncoder[Boolean] = CsvFieldEncoder.instance(if (_) "1" else "0")
+        given CsvFieldEncoder[Int] = CsvFieldEncoder.instance(i => s"#$i")
+        given CsvFieldEncoder[String] = CsvFieldEncoder.instance(_.toUpperCase)
+
+        case class CustomRow(flag: Boolean, optFlag: Option[Boolean], count: Int, name: String) derives CsvRecordEncoder
+
+        val encoded = CsvRecordEncoder[CustomRow].encode(CustomRow(true, Some(false), 3, "abc"))
+        val encodedNone = CsvRecordEncoder[CustomRow].encode(CustomRow(false, None, 2, "hi"))
+
+        assertTrue(encoded == Vector("1", "0", "#3", "ABC")) &&
+        assertTrue(encodedNone == Vector("0", "", "#2", "HI"))
+      },
+      test("respects custom CsvRecordDecoder for Option fields with a CsvFieldDecoder") {
+        given CsvRecordDecoder[Int] = CsvRecordDecoder.fieldInt.emap { i =>
+          if (i > 0) Right(i) else Left("must be positive")
+        }
+        given CsvRecordDecoder[java.time.LocalDate] = CsvRecordDecoder.field[java.time.LocalDate].emap { d =>
+          if (d.getYear >= 2000) Right(d) else Left("too old")
+        }
+
+        case class CustomOptRow(count: Option[Int], date: Option[java.time.LocalDate]) derives CsvRecordDecoder
+
+        val valid = CsvRecordDecoder[CustomOptRow].decode(Vector("5", "2024-01-02"))
+        val empty = CsvRecordDecoder[CustomOptRow].decode(Vector("", ""))
+        val invalid = CsvRecordDecoder[CustomOptRow].decode(Vector("-1", "1999-12-31"))
+
+        assertTrue(valid == Right(CustomOptRow(Some(5), Some(java.time.LocalDate.of(2024, 1, 2))))) &&
+        assertTrue(empty == Right(CustomOptRow(None, None))) &&
+        assertTrue(invalid == Left(CsvRecordDecoder.Errors(
+          raw = Vector("-1", "1999-12-31"),
+          errors = SortedMap.empty,
+          records = List(
+            CsvRecordDecoder.Errors.Record("must be positive"),
+            CsvRecordDecoder.Errors.Record("too old"),
+          ),
+        )))
+      },
+      test("decodes empty field as None without invoking custom CsvRecordDecoder") {
+        var called = false
+        given CsvRecordDecoder[String] = CsvRecordDecoder.fieldString.emap { s =>
+          called = true
+          if (s.nonEmpty) Right(s) else Left("must not be empty")
+        }
+
+        val empty = CsvRecordDecoder[Option[String]].decode(Vector(""))
+        val calledOnEmpty = called
+        val present = CsvRecordDecoder[Option[String]].decode(Vector("value"))
+        val calledOnPresent = called
+
+        assertTrue(empty == Right(None)) &&
+        assertTrue(!calledOnEmpty) &&
+        assertTrue(present == Right(Some("value"))) &&
+        assertTrue(calledOnPresent)
+      },
+      test("reuses cached field codecs for default CsvFieldDecoder and CsvFieldEncoder") {
+        assertTrue(CsvRecordDecoder[String] eq CsvRecordDecoder.fieldString) &&
+        assertTrue(CsvRecordDecoder[Boolean] eq CsvRecordDecoder.fieldBoolean) &&
+        assertTrue(CsvRecordDecoder[Int] eq CsvRecordDecoder.fieldInt) &&
+        assertTrue(CsvRecordDecoder[Long] eq CsvRecordDecoder.fieldLong) &&
+        assertTrue(CsvRecordDecoder[Float] eq CsvRecordDecoder.fieldFloat) &&
+        assertTrue(CsvRecordDecoder[Double] eq CsvRecordDecoder.fieldDouble) &&
+        assertTrue(CsvRecordDecoder[Option[String]] eq CsvRecordDecoder.fieldOptionalString) &&
+        assertTrue(CsvRecordDecoder[Option[Boolean]] eq CsvRecordDecoder.fieldOptionalBoolean) &&
+        assertTrue(CsvRecordDecoder[Option[Int]] eq CsvRecordDecoder.fieldOptionalInt) &&
+        assertTrue(CsvRecordDecoder[Option[Long]] eq CsvRecordDecoder.fieldOptionalLong) &&
+        assertTrue(CsvRecordDecoder[Option[Float]] eq CsvRecordDecoder.fieldOptionalFloat) &&
+        assertTrue(CsvRecordDecoder[Option[Double]] eq CsvRecordDecoder.fieldOptionalDouble) &&
+        assertTrue(CsvRecordEncoder[String] eq CsvRecordEncoder.fieldString) &&
+        assertTrue(CsvRecordEncoder[Boolean] eq CsvRecordEncoder.fieldBoolean) &&
+        assertTrue(CsvRecordEncoder[Int] eq CsvRecordEncoder.fieldInt) &&
+        assertTrue(CsvRecordEncoder[Long] eq CsvRecordEncoder.fieldLong) &&
+        assertTrue(CsvRecordEncoder[Float] eq CsvRecordEncoder.fieldFloat) &&
+        assertTrue(CsvRecordEncoder[Double] eq CsvRecordEncoder.fieldDouble)
+      },
+      test("does not reuse cached field codecs for custom CsvFieldDecoder and CsvFieldEncoder") {
+        given CsvFieldDecoder[String] = CsvFieldDecoder.string.map(identity)
+        given CsvFieldDecoder[Boolean] = CsvFieldDecoder.boolean.map(identity)
+        given CsvFieldDecoder[Int] = CsvFieldDecoder.int.map(identity)
+        given CsvFieldDecoder[Long] = CsvFieldDecoder.long.map(identity)
+        given CsvFieldDecoder[Float] = CsvFieldDecoder.float.map(identity)
+        given CsvFieldDecoder[Double] = CsvFieldDecoder.double.map(identity)
+
+        given CsvFieldEncoder[String] = CsvFieldEncoder.string.contramap(identity)
+        given CsvFieldEncoder[Boolean] = CsvFieldEncoder.boolean.contramap(identity)
+        given CsvFieldEncoder[Int] = CsvFieldEncoder.int.contramap(identity)
+        given CsvFieldEncoder[Long] = CsvFieldEncoder.long.contramap(identity)
+        given CsvFieldEncoder[Float] = CsvFieldEncoder.float.contramap(identity)
+        given CsvFieldEncoder[Double] = CsvFieldEncoder.double.contramap(identity)
+
+        assertTrue(CsvRecordDecoder[String] ne CsvRecordDecoder.fieldString) &&
+        assertTrue(CsvRecordDecoder[Boolean] ne CsvRecordDecoder.fieldBoolean) &&
+        assertTrue(CsvRecordDecoder[Int] ne CsvRecordDecoder.fieldInt) &&
+        assertTrue(CsvRecordDecoder[Long] ne CsvRecordDecoder.fieldLong) &&
+        assertTrue(CsvRecordDecoder[Float] ne CsvRecordDecoder.fieldFloat) &&
+        assertTrue(CsvRecordDecoder[Double] ne CsvRecordDecoder.fieldDouble) &&
+        assertTrue(CsvRecordDecoder[Option[String]] ne CsvRecordDecoder.fieldOptionalString) &&
+        assertTrue(CsvRecordDecoder[Option[Boolean]] ne CsvRecordDecoder.fieldOptionalBoolean) &&
+        assertTrue(CsvRecordDecoder[Option[Int]] ne CsvRecordDecoder.fieldOptionalInt) &&
+        assertTrue(CsvRecordDecoder[Option[Long]] ne CsvRecordDecoder.fieldOptionalLong) &&
+        assertTrue(CsvRecordDecoder[Option[Float]] ne CsvRecordDecoder.fieldOptionalFloat) &&
+        assertTrue(CsvRecordDecoder[Option[Double]] ne CsvRecordDecoder.fieldOptionalDouble) &&
+        assertTrue(CsvRecordEncoder[String] ne CsvRecordEncoder.fieldString) &&
+        assertTrue(CsvRecordEncoder[Boolean] ne CsvRecordEncoder.fieldBoolean) &&
+        assertTrue(CsvRecordEncoder[Int] ne CsvRecordEncoder.fieldInt) &&
+        assertTrue(CsvRecordEncoder[Long] ne CsvRecordEncoder.fieldLong) &&
+        assertTrue(CsvRecordEncoder[Float] ne CsvRecordEncoder.fieldFloat) &&
+        assertTrue(CsvRecordEncoder[Double] ne CsvRecordEncoder.fieldDouble)
+      },
     ),
   )
 }
