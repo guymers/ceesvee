@@ -139,7 +139,7 @@ object CsvHeader {
       if (ordering.zipWithIndex.forall({ case (a, b) => a == b })) {
         new Decoder[T] {
           override def withHeaders(fields: IndexedSeq[String]) = headers.iterator.zip(fields).toMap
-          override def decode(fields: IndexedSeq[String]) = D.decode(fields)
+          override def decode(fields: IndexedSeq[String]) = D.decodeAt(fields, 0)
             .left.map(convertError(_, withHeaders(fields)))
         }
       } else {
@@ -192,7 +192,7 @@ object CsvHeader {
               }
               val missing = missingBuilder.result()
 
-              D.decode(ArraySeq.unsafeWrapArray(reordered)) match {
+              D.decodeAt(ArraySeq.unsafeWrapArray(reordered), 0) match {
                 case Right(_) =>
                   Left(convertError(CsvRecordDecoder.Errors(fields, missing, Nil), withHeaders(fields)))
                 case Left(error) =>

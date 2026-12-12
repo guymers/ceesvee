@@ -250,7 +250,8 @@ object CsvRecordSpec extends ZIOSpecDefault {
         val fields = Vector("a str", "", "", "", "", "", "", "1", "")
         val encoded = CsvRecordEncoder[TestOptionalNestedObject].encode(t)
         val decoded = CsvRecordDecoder[TestOptionalNestedObject].decode(fields)
-        assertTrue(encoded == fields) && assertTrue(decoded == Right(t))
+        assertTrue(encoded == fields) &&
+        assertTrue(decoded == Right(t))
       },
       test("one field present") {
         val fields = Vector("a str", "inner str", "", "", "", "", "", "1", "")
@@ -341,6 +342,63 @@ object CsvRecordSpec extends ZIOSpecDefault {
         illTyped(""" CsvRecordDecoder[Option[Option[Test]]] """)
         illTyped(""" CsvRecordEncoder[Option[Option[Test]]] """)
         assertCompletes
+      },
+      test("respects custom CsvFieldDecoder for built-in types") {
+        given CsvFieldDecoder[Boolean] = CsvFieldDecoder.instance {
+          case "1" => Right(true)
+          case "0" => Right(false)
+          case s => Left(CsvFieldDecoder.Error(s, "expected 0 or 1"))
+        }
+        given CsvFieldDecoder[Int] = CsvFieldDecoder.int.map(_ * 10)
+        given CsvFieldDecoder[String] = CsvFieldDecoder.string.map(_.toUpperCase)
+
+        case class CustomRow(flag: Boolean, optFlag: Option[Boolean], count: Int, name: String) derives CsvRecordDecoder
+
+        val decoded = CsvRecordDecoder[CustomRow].decode(Vector("1", "0", "3", "abc"))
+        val decodedNone = CsvRecordDecoder[CustomRow].decode(Vector("0", "", "2", "hi"))
+        val invalid = CsvRecordDecoder[CustomRow].decode(Vector("true", "", "2", "hi"))
+
+        assertTrue(decoded == Right(CustomRow(true, Some(false), 30, "ABC"))) &&
+        assertTrue(decodedNone == Right(CustomRow(false, None, 20, "HI"))) &&
+        assertTrue(invalid.isLeft)
+      },
+      test("respects custom CsvFieldEncoder for built-in types") {
+        given CsvFieldEncoder[Boolean] = CsvFieldEncoder.instance(if (_) "1" else "0")
+        given CsvFieldEncoder[Int] = CsvFieldEncoder.instance(i => s"#$i")
+        given CsvFieldEncoder[String] = CsvFieldEncoder.instance(_.toUpperCase)
+
+        case class CustomRow(flag: Boolean, optFlag: Option[Boolean], count: Int, name: String) derives CsvRecordEncoder
+
+        val encoded = CsvRecordEncoder[CustomRow].encode(CustomRow(true, Some(false), 3, "abc"))
+        val encodedNone = CsvRecordEncoder[CustomRow].encode(CustomRow(false, None, 2, "hi"))
+
+        assertTrue(encoded == Vector("1", "0", "#3", "ABC")) &&
+        assertTrue(encodedNone == Vector("0", "", "#2", "HI"))
+      },
+      test("respects custom CsvRecordDecoder for Option fields with a CsvFieldDecoder") {
+        given CsvRecordDecoder[Int] = CsvRecordDecoder.createField[Int].emap { i =>
+          if (i > 0) Right(i) else Left("must be positive")
+        }
+        given CsvRecordDecoder[java.time.LocalDate] = CsvRecordDecoder.createField[java.time.LocalDate].emap { d =>
+          if (d.getYear >= 2000) Right(d) else Left("too old")
+        }
+
+        case class CustomOptRow(count: Option[Int], date: Option[java.time.LocalDate]) derives CsvRecordDecoder
+
+        val valid = CsvRecordDecoder[CustomOptRow].decode(Vector("5", "2024-01-02"))
+        val empty = CsvRecordDecoder[CustomOptRow].decode(Vector("", ""))
+        val invalid = CsvRecordDecoder[CustomOptRow].decode(Vector("-1", "1999-12-31"))
+
+        assertTrue(valid == Right(CustomOptRow(Some(5), Some(java.time.LocalDate.of(2024, 1, 2))))) &&
+        assertTrue(empty == Right(CustomOptRow(None, None))) &&
+        assertTrue(invalid == Left(CsvRecordDecoder.Errors(
+          raw = Vector("-1", "1999-12-31"),
+          errors = SortedMap.empty,
+          records = List(
+            CsvRecordDecoder.Errors.Record("must be positive"),
+            CsvRecordDecoder.Errors.Record("too old"),
+          ),
+        )))
       },
     ),
   )

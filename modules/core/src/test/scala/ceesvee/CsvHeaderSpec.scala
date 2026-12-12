@@ -210,6 +210,51 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           Nil,
         ))) &&
         assertTrue(h.decode(Vector("", "val", "")) == Right(Outer("val", None)))
+      } ::
+      test("custom decoder reports missing optional column on short row") {
+        given CsvRecordDecoder[String] = new CsvRecordDecoder[String] {
+          override val numFields = 1
+          override def decode(fields: IndexedSeq[String]) = Right(fields.headOption.getOrElse("<none>"))
+        }
+        case class Row(a: String, o: Option[String]) derives CsvRecordDecoder
+
+        val inOrderRow = CsvHeader.create[Row](::("a", List("o"))).create(List("a", "o")).toOption.get
+        val reorderedRow = CsvHeader.create[Row](::("a", List("o"))).create(List("a", "extra", "o")).toOption.get
+
+        assertTrue(inOrderRow.decode(Vector("v")) == Left(CsvHeader.Errors(
+          Map("a" -> "v"),
+          SortedMap("o" -> CsvRecordDecoder.Errors.Field.Missing),
+          Nil,
+        ))) &&
+        assertTrue(reorderedRow.decode(Vector("v", "x")) == Left(CsvHeader.Errors(
+          Map("a" -> "v"),
+          SortedMap("o" -> CsvRecordDecoder.Errors.Field.Missing),
+          Nil,
+        )))
+      } ::
+      test("custom decoder does not see missing sentinel as empty string") {
+        given CsvRecordDecoder[String] = new CsvRecordDecoder[String] {
+          override val numFields = 1
+          override def decode(fields: IndexedSeq[String]) = {
+            val s = fields.headOption.getOrElse("")
+            if (s.isEmpty) Left(CsvRecordDecoder.Errors(fields, SortedMap.empty, List(CsvRecordDecoder.Errors.Record("empty"))))
+            else Right(s)
+          }
+        }
+        case class Row(a: String, o: Option[String]) derives CsvRecordDecoder
+
+        val h = CsvHeader.create[Row](::("a", List("o"))).create(List("o", "a")).toOption.get
+
+        assertTrue(h.decode(Vector("valO")) == Left(CsvHeader.Errors(
+          Map("o" -> "valO"),
+          SortedMap("a" -> CsvRecordDecoder.Errors.Field.Missing),
+          Nil,
+        ))) &&
+        assertTrue(h.decode(Vector("valO", "")) == Left(CsvHeader.Errors(
+          Map("a" -> "", "o" -> "valO"),
+          SortedMap.empty,
+          List(CsvRecordDecoder.Errors.Record("empty")),
+        )))
       } :: Nil
     }*),
     suite("from tuple")(

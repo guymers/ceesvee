@@ -3,6 +3,7 @@ package ceesvee
 import ceesvee.util.<:!<
 
 import scala.collection.immutable.SortedMap
+import scala.collection.mutable
 import scala.util.control.NoStackTrace
 
 trait CsvRecordDecoder[A] { self =>
@@ -12,15 +13,65 @@ trait CsvRecordDecoder[A] { self =>
   /**
    * Decode `numFields` fields starting at `offset`.
    *
-   * The default implementation copies the slice. Implementations that would
-   * otherwise copy on every field should override this.
+   * The default implementation checks for missing fields (either past the end
+   * of `fields` or marked with the internal `MissingField` sentinel) before
+   * slicing and delegating to `decode`. Implementations that would otherwise
+   * copy on every field should override this.
    */
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.MutableDataStructures",
+    "org.wartremover.warts.SeqApply",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
   private[ceesvee] def decodeAt(
     fields: IndexedSeq[String],
     offset: Int,
-  ): Either[CsvRecordDecoder.Errors, A] = decode(fields.slice(offset, offset + numFields)) match {
-    case r @ Right(_) => r
-    case Left(err) => Left(err.withRaw(fields))
+  ): Either[CsvRecordDecoder.Errors, A] = {
+    val sliceEnd = offset + numFields
+    val presentEnd = math.max(offset, math.min(sliceEnd, fields.length))
+    var missing: Option[mutable.Builder[(Int, CsvRecordDecoder.Errors.Field), SortedMap[Int, CsvRecordDecoder.Errors.Field]]] =
+      None
+
+    var i = offset
+    while (i < presentEnd) {
+      if (fields(i) eq CsvRecordDecoder.MissingField) {
+        val builder = missing match {
+          case Some(b) => b
+          case None =>
+            val b = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
+            missing = Some(b)
+            b
+        }
+        val _ = builder.addOne((i - offset, CsvRecordDecoder.Errors.Field.Missing))
+      }
+      i += 1
+    }
+
+    if (presentEnd < sliceEnd) {
+      val builder = missing match {
+        case Some(b) => b
+        case None =>
+          val b = SortedMap.newBuilder[Int, CsvRecordDecoder.Errors.Field]
+          missing = Some(b)
+          b
+      }
+      var j = presentEnd
+      while (j < sliceEnd) {
+        val _ = builder.addOne((j - offset, CsvRecordDecoder.Errors.Field.Missing))
+        j += 1
+      }
+    }
+
+    missing match {
+      case Some(builder) =>
+        Left(CsvRecordDecoder.Errors(fields, builder.result(), Nil))
+      case None =>
+        decode(fields.slice(offset, sliceEnd)) match {
+          case r @ Right(_) => r
+          case Left(err) => Left(err.withRaw(fields))
+        }
+    }
   }
 
   final def map[B](f: A => B): CsvRecordDecoder[B] = new CsvRecordDecoder[B] {
@@ -172,53 +223,55 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
   // Distinct empty String instance used internally to mark missing columns in reordered rows.
   private[ceesvee] val MissingField: String = new String("")
 
-  private[ceesvee] def createField[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[T] = {
-    new CsvRecordDecoder[T] {
-      override val numFields = 1
+  private[ceesvee] final class FieldDecoder[T](fieldDecoder: CsvFieldDecoder[T]) extends CsvRecordDecoder[T] {
+    override val numFields = 1
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
 
-      @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
-        if (offset >= fields.length) {
+    @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      if (offset >= fields.length) {
+        Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+      } else {
+        val field = fields(offset)
+        if (field eq MissingField) {
           Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
         } else {
-          val field = fields(offset)
-          if (field eq MissingField) {
-            Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-          } else {
-            D.decode(field).left.map { err =>
-              Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
-            }
+          fieldDecoder.decode(field).left.map { err =>
+            Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
           }
         }
       }
     }
   }
 
-  private[ceesvee] def createFieldOptional[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[Option[T]] = {
-    new CsvRecordDecoder[Option[T]] {
-      override val numFields = 1
+  private[ceesvee] def createField[T](using D: CsvFieldDecoder[T]): CsvRecordDecoder[T] = new FieldDecoder(D)
 
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
+  private[ceesvee] final class OptionalDecoder[T](D: CsvRecordDecoder[T]) extends CsvRecordDecoder[Option[T]] {
+    override val numFields = D.numFields
 
-      @SuppressWarnings(Array("org.wartremover.warts.SeqApply"))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
-        if (offset >= fields.length) {
-          Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
+    override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
+
+    @SuppressWarnings(Array(
+      "org.wartremover.warts.SeqApply",
+      "org.wartremover.warts.Var",
+      "org.wartremover.warts.While",
+    ))
+    override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
+      val end = offset + numFields
+      var i = offset
+      var allNone = fields.lengthIs >= end
+
+      while (i < end && allNone) {
+        val field = fields(i)
+        if ((field ne CsvRecordDecoder.MissingField) && CsvRecordDecoder.isNone(field)) {
+          i += 1
         } else {
-          val field = fields(offset)
-          if (field eq MissingField) {
-            Left(Errors(fields, SortedMap(0 -> Errors.Field.Missing), Nil))
-          } else if (isNone(field)) {
-            RightNone
-          } else {
-            D.decode(field).map(Some(_)).left.map { err =>
-              Errors(fields, SortedMap(0 -> Errors.Field.Invalid(err)), Nil)
-            }
-          }
+          allNone = false
         }
       }
+
+      if (allNone) RightNone else D.decodeAt(fields, offset).map(Some(_))
     }
   }
 
@@ -226,65 +279,18 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
   def isNone(str: String): Boolean = str.isEmpty
 }
 
-// cache common field record decoders
 sealed trait CsvRecordDecoder1 extends CsvRecordDecoder2 { self: CsvRecordDecoder.type =>
 
-  given fieldString: CsvRecordDecoder[String] = createField[String]
-  given fieldBoolean: CsvRecordDecoder[Boolean] = createField[Boolean]
-  given fieldInt: CsvRecordDecoder[Int] = createField[Int]
-  given fieldLong: CsvRecordDecoder[Long] = createField[Long]
-  given fieldFloat: CsvRecordDecoder[Float] = createField[Float]
-  given fieldDouble: CsvRecordDecoder[Double] = createField[Double]
-
-  given fieldOptionalString: CsvRecordDecoder[Option[String]] = createFieldOptional[String]
-  given fieldOptionalBoolean: CsvRecordDecoder[Option[Boolean]] = createFieldOptional[Boolean]
-  given fieldOptionalInt: CsvRecordDecoder[Option[Int]] = createFieldOptional[Int]
-  given fieldOptionalLong: CsvRecordDecoder[Option[Long]] = createFieldOptional[Long]
-  given fieldOptionalFloat: CsvRecordDecoder[Option[Float]] = createFieldOptional[Float]
-  given fieldOptionalDouble: CsvRecordDecoder[Option[Double]] = createFieldOptional[Double]
+  given field[T](using CsvFieldDecoder[T]): CsvRecordDecoder[T] = createField[T]
 }
 
 sealed trait CsvRecordDecoder2 extends CsvRecordDecoder3 { self: CsvRecordDecoder.type =>
 
-  given field[T](using CsvFieldDecoder[T]): CsvRecordDecoder[T] = createField[T]
-  given fieldOptional[T](using CsvFieldDecoder[T], T <:!< Option[?]): CsvRecordDecoder[Option[T]] =
-    createFieldOptional[T]
+  given optional[T](using D: CsvRecordDecoder[T], ev: T <:!< Option[?]): CsvRecordDecoder[Option[T]] =
+    new CsvRecordDecoder.OptionalDecoder(D)
 }
 
-sealed trait CsvRecordDecoder3 extends CsvRecordDecoder4 { self: CsvRecordDecoder.type =>
-
-  given optional[T](using D: CsvRecordDecoder[T], ev: T <:!< Option[?]): CsvRecordDecoder[Option[T]] = {
-    new CsvRecordDecoder[Option[T]] {
-      override val numFields = D.numFields
-
-      override def decode(fields: IndexedSeq[String]) = decodeAt(fields, 0)
-
-      @SuppressWarnings(Array(
-        "org.wartremover.warts.SeqApply",
-        "org.wartremover.warts.Var",
-        "org.wartremover.warts.While",
-      ))
-      override private[ceesvee] def decodeAt(fields: IndexedSeq[String], offset: Int) = {
-        val end = offset + numFields
-        var i = offset
-        var allNone = fields.lengthIs >= end
-
-        while (i < end && allNone) {
-          val field = fields(i)
-          if ((field ne CsvRecordDecoder.MissingField) && CsvRecordDecoder.isNone(field)) {
-            i += 1
-          } else {
-            allNone = false
-          }
-        }
-
-        if (allNone) RightNone else D.decodeAt(fields, offset).map(Some(_))
-      }
-    }
-  }
-}
-
-sealed trait CsvRecordDecoder4 extends CsvRecordDecoderDerive { self: CsvRecordDecoder.type =>
+sealed trait CsvRecordDecoder3 extends CsvRecordDecoderDerive { self: CsvRecordDecoder.type =>
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   given ApplyCsvRecordDecoder[F[_[_]]](using CatsApply[F]): F[CsvRecordDecoder] = {

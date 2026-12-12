@@ -61,62 +61,51 @@ object CsvRecordEncoder extends CsvRecordEncoder1 {
 
   def apply[T](using E: CsvRecordEncoder[T]): CsvRecordEncoder[T] = E
 
-  private[ceesvee] def createField[T](using E: CsvFieldEncoder[T]): CsvRecordEncoder[T] = {
-    new CsvRecordEncoder[T] {
-      override val numFields = 1
-      override def encode(t: T) = ArraySeq.unsafeWrapArray(Array(E.encode(t)))
-      override private[ceesvee] def encodeInto(t: T, out: Array[String], offset: Int) = {
-        out.update(offset, E.encode(t))
+  private[ceesvee] final class FieldEncoder[T](fieldEncoder: CsvFieldEncoder[T]) extends CsvRecordEncoder[T] {
+    override val numFields = 1
+    override def encode(t: T) = ArraySeq.unsafeWrapArray(Array(fieldEncoder.encode(t)))
+    override private[ceesvee] def encodeInto(t: T, out: Array[String], offset: Int) = {
+      out.update(offset, fieldEncoder.encode(t))
+    }
+  }
+
+  private[ceesvee] def createField[T](using E: CsvFieldEncoder[T]): CsvRecordEncoder[T] = new FieldEncoder(E)
+
+  private[ceesvee] final class OptionalEncoder[T](E: CsvRecordEncoder[T]) extends CsvRecordEncoder[Option[T]] {
+    private val empty = ArraySeq.fill(E.numFields)("")
+    override val numFields = E.numFields
+    override def encode(t: Option[T]) = t match {
+      case Some(v) => E.encode(v)
+      case None => empty
+    }
+
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+    override private[ceesvee] def encodeInto(t: Option[T], out: Array[String], offset: Int) = {
+      t match {
+        case Some(v) => E.encodeInto(v, out, offset)
+        case None =>
+          var i = 0
+          while (i < numFields) {
+            out.update(offset + i, "")
+            i += 1
+          }
       }
     }
   }
 }
 
-// cache common field record encoders
 sealed trait CsvRecordEncoder1 extends CsvRecordEncoder2 { self: CsvRecordEncoder.type =>
-
-  given fieldString: CsvRecordEncoder[String] = createField[String]
-  given fieldBoolean: CsvRecordEncoder[Boolean] = createField[Boolean]
-  given fieldInt: CsvRecordEncoder[Int] = createField[Int]
-  given fieldLong: CsvRecordEncoder[Long] = createField[Long]
-  given fieldFloat: CsvRecordEncoder[Float] = createField[Float]
-  given fieldDouble: CsvRecordEncoder[Double] = createField[Double]
-}
-
-sealed trait CsvRecordEncoder2 extends CsvRecordEncoder3 { self: CsvRecordEncoder.type =>
 
   given field[T](using CsvFieldEncoder[T]): CsvRecordEncoder[T] = createField[T]
 }
 
-sealed trait CsvRecordEncoder3 extends CsvRecordEncoder4 { self: CsvRecordEncoder.type =>
+sealed trait CsvRecordEncoder2 extends CsvRecordEncoder3 { self: CsvRecordEncoder.type =>
 
-  given optional[T](using E: CsvRecordEncoder[T], ev: T <:!< Option[?]): CsvRecordEncoder[Option[T]] = {
-    val empty = ArraySeq.fill(E.numFields)("")
-
-    new CsvRecordEncoder[Option[T]] {
-      override val numFields = E.numFields
-      override def encode(t: Option[T]) = t match {
-        case Some(v) => E.encode(v)
-        case None => empty
-      }
-
-      @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-      override private[ceesvee] def encodeInto(t: Option[T], out: Array[String], offset: Int) = {
-        t match {
-          case Some(v) => E.encodeInto(v, out, offset)
-          case None =>
-            var i = 0
-            while (i < numFields) {
-              out.update(offset + i, "")
-              i += 1
-            }
-        }
-      }
-    }
-  }
+  given optional[T](using E: CsvRecordEncoder[T], ev: T <:!< Option[?]): CsvRecordEncoder[Option[T]] =
+    new CsvRecordEncoder.OptionalEncoder(E)
 }
 
-sealed trait CsvRecordEncoder4 extends CsvRecordEncoderDerive { self: CsvRecordEncoder.type =>
+sealed trait CsvRecordEncoder3 extends CsvRecordEncoderDerive { self: CsvRecordEncoder.type =>
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   given ContravariantSemigroupalCsvRecordEncoder[F[_[_]]](using
