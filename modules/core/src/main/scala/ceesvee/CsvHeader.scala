@@ -192,7 +192,7 @@ object CsvHeader {
               }
               val missing = missingBuilder.result()
 
-              D.decode(ArraySeq.unsafeWrapArray(reordered)) match {
+              D.decodeAt(ArraySeq.unsafeWrapArray(reordered), 0) match {
                 case Right(_) =>
                   Left(convertError(CsvRecordDecoder.Errors(fields, missing, Nil), withHeaders(fields)))
                 case Left(error) =>
