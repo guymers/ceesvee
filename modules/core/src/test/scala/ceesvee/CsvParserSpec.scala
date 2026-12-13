@@ -165,13 +165,24 @@ object CsvParserSpec extends ZIOSpecDefault
     test("stops early on multi-string chunk exceeding limit") {
       var pulled = 0
       val strings = new Iterable[String] {
-        override def iterator: Iterator[String] = Iterator.fill(1000) {
+        override def iterator = Iterator.fill(1000) {
           pulled += 1
           if (pulled <= 2) "ab" else throw new AssertionError("pulled past limit")
         }
       }
       val result = CsvParser.splitStringsWithLimit[List](strings, CsvParser.State.initial, maxLineLength = 3)
       assertTrue(result.isEmpty, pulled == 2)
+    },
+    test("stops early on oversized terminated line in multi-string chunk") {
+      var pulled = 0
+      val strings = new Iterable[String] {
+        override def iterator = Iterator.fill(1000) {
+          pulled += 1
+          if (pulled == 1) "a,b\nabcd\ne,f\n" else throw new AssertionError("pulled past oversized line")
+        }
+      }
+      val result = CsvParser.splitStringsWithLimit[List](strings, CsvParser.State.initial, maxLineLength = 3)
+      assertTrue(result.isEmpty, pulled == 1)
     },
     test("returns None for oversized leftover, state, or line") {
       val r1 = CsvParser.splitStringsWithLimit[List](List("ab", "cd"), CsvParser.State.initial, maxLineLength = 3)
