@@ -1,4 +1,5 @@
 import com.typesafe.tools.mima.core.*
+import sbt.librarymanagement.ModuleFilter
 import xsbti.HashedVirtualFileRef
 
 // format: off
@@ -18,8 +19,9 @@ ThisBuild / scmInfo := Some(ScmInfo(uri("https://github.com/guymers/ceesvee"), "
 scalaVersion := "3.3.9"
 versionScheme := Some("pvp")
 
-// need to stay on an LTS version
-dependencyUpdatesFilter -= moduleFilter(organization = "org.scala-lang", name = "scala3-library")
+// need to stay on an LTS version (key referenced by name so the sbt-updates plugin doesn't need to be enabled)
+SettingKey[ModuleFilter]("dependencyUpdatesFilter") := moduleFilter() - moduleFilter(organization = "org.scala-lang", name = "scala3-library")
+Global / excludeLintKeys += SettingKey[ModuleFilter]("dependencyUpdatesFilter")
 
 scalacOptions ++= Seq(
   "-deprecation",
