@@ -10,9 +10,11 @@ import zio.test.assertTrue
 import java.nio.charset.StandardCharsets
 import scala.util.Try
 
+private final case class VectorLineSplitterState(chunks: List[String], leftover: String)
+
 object CsvParserVectorSpec extends ZIOSpecDefault
   with CsvParserParserSuite
-  with CsvSplitStringsSuite[CsvParserVector.State]
+  with CsvSplitStringsSuite[VectorLineSplitterState]
   with CsvParserLineSuite {
 
   private val charset = StandardCharsets.UTF_8
@@ -122,7 +124,55 @@ object CsvParserVectorSpec extends ZIOSpecDefault
         assertTrue(!it.hasNext) &&
         assertTrue(pulled == 1)
       },
+      test("long line in 1-byte chunks with raised maximumLineLength") {
+        val lineLength = 200_000
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = lineLength)
+        val byteA = "a".getBytes(charset)
+        val chunks = Iterator.fill(lineLength)(byteA) ++ Iterator("\n".getBytes(charset), "b".getBytes(charset))
+        val result = CsvParserVector.parse[List](chunks, options).toList
+        val (splitState, splitLines) = splitStrings(List.fill(lineLength)("a") :+ "\n", initialState)
+        assertTrue(
+          result == List(List("a" * lineLength), List("b")),
+          splitLines == List("a" * lineLength),
+          splitState.leftover == "",
+        )
+      },
     ),
+  )
+
+  private val lineSplitterSuite = suite("LineSplitter")(
+    test("stops early on multi-chunk exceeding limit") {
+      var pulled = 0
+      val chunks = new Iterable[Array[Byte]] {
+        override def iterator = Iterator.fill(1000) {
+          pulled += 1
+          if (pulled <= 2) "ab".getBytes(charset) else throw new AssertionError("pulled past limit")
+        }
+      }
+      val result = new CsvParserVector.LineSplitter(3L).splitAll[List](chunks)
+      assertTrue(result.isEmpty, pulled == 2)
+    },
+    test("stops early on oversized terminated line in multi-chunk") {
+      var pulled = 0
+      val chunks = new Iterable[Array[Byte]] {
+        override def iterator = Iterator.fill(1000) {
+          pulled += 1
+          if (pulled == 1) "a,b\nabcd\ne,f\n".getBytes(charset) else throw new AssertionError("pulled past oversized line")
+        }
+      }
+      val result = new CsvParserVector.LineSplitter(3L).splitAll[List](chunks)
+      assertTrue(result.isEmpty, pulled == 1)
+    },
+    test("returns None for oversized leftover, line, or subsequent calls after overflow") {
+      val r1 = new CsvParserVector.LineSplitter(3L).splitAll[List](List("ab".getBytes(charset), "cd".getBytes(charset)))
+      val r2 = new CsvParserVector.LineSplitter(3L).splitAll[List](List(("a,b\n" + "x" * 1000).getBytes(charset)))
+      val overflowed = new CsvParserVector.LineSplitter(3L)
+      val _ = overflowed.splitAll[List](List("abcd".getBytes(charset)))
+      val r3 = overflowed.splitAll[List](List.empty[Array[Byte]])
+      val r4 = overflowed.splitChunk[List](Array.emptyByteArray)
+      val r5 = new CsvParserVector.LineSplitter(3L).splitAll[List](List("a,b\nabcd\ne,f\n".getBytes(charset)))
+      assertTrue(r1.isEmpty, r2.isEmpty, r3.isEmpty, r4.isEmpty, r5.isEmpty)
+    },
   )
 
   private val vectorBoundariesSuite = suite("vector boundaries")(
@@ -197,6 +247,7 @@ object CsvParserVectorSpec extends ZIOSpecDefault
   override val spec = suite("CsvParserVector")(
     parserSuite,
     splitStringsSuite,
+    lineSplitterSuite,
     parseLineSuite,
     parserIteratorSuite,
     vectorBoundariesSuite,
@@ -218,13 +269,18 @@ object CsvParserVectorSpec extends ZIOSpecDefault
     CsvParserVector.parseLine[List](line.getBytes(charset), options)
   }
 
-  override protected def splitStrings(strings: List[String], state: CsvParserVector.State) = {
-    strings.foldLeft((state, List.empty[String])) { case ((s, acc), str) =>
-      val (nextState, lines) = CsvParserVector.splitBytes[List](str.getBytes(charset), s)
-      (nextState, acc ++ lines.map(new String(_, charset)))
+  override protected def splitStrings(strings: List[String], state: VectorLineSplitterState) = {
+    val splitter = new CsvParserVector.LineSplitter(Long.MaxValue)
+    if (state.chunks.nonEmpty) {
+      val _ = splitter.splitAll[List](state.chunks.iterator.map(_.getBytes(charset)))
     }
+    val lines = splitter
+      .splitAll[List](strings.iterator.map(_.getBytes(charset)))
+      .getOrElse(throw new AssertionError("unexpected LineTooLong"))
+      .map(new String(_, charset))
+    (VectorLineSplitterState(state.chunks ++ strings, new String(splitter.finish(), charset)), lines)
   }
 
-  override protected def initialState = CsvParserVector.State.initial
-  override protected def stateLeftover(s: CsvParserVector.State) = new String(s.leftover, charset)
+  override protected def initialState = VectorLineSplitterState(Nil, "")
+  override protected def stateLeftover(s: VectorLineSplitterState) = s.leftover
 }

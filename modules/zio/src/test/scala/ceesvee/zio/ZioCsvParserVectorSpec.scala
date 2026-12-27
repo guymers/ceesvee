@@ -60,6 +60,29 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
         assertTrue(result == Chunk("a,\"€\ncafé\"", "b,d"))
       }
     },
+    test("splitLines handles long line across many 1-byte chunks") {
+      val lineLength = 50_000
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = lineLength)
+      val stream = (
+        ZStream.repeat('a'.toByte).take(lineLength.toLong) ++
+          ZStream.fromChunk(Chunk.fromArray("\nb".getBytes(StandardCharsets.UTF_8)))
+      ).rechunk(1)
+
+      stream.via(ZioCsvParserVector.splitLines(options)).runCollect.map { result =>
+        assertTrue(result == Chunk("a" * lineLength, "b"))
+      }
+    },
+    test("splitLines pipeline can be reused across runs") {
+      val pipe = ZioCsvParserVector.splitLines(CsvParser.Options.Defaults)
+      val stream = (
+        ZStream.fromChunk(Chunk.fromArray("a,b\nc".getBytes(StandardCharsets.UTF_8))) ++
+          ZStream.fromChunk(Chunk.fromArray(",d".getBytes(StandardCharsets.UTF_8)))
+      ).via(pipe)
+      for {
+        first <- stream.runCollect
+        second <- stream.runCollect
+      } yield assertTrue(first == Chunk("a,b", "c,d"), second == Chunk("a,b", "c,d"))
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

@@ -11,9 +11,8 @@ import java.nio.charset.StandardCharsets
 
 object ZioCsvParserVector {
   import CsvParser.Error
-  import CsvParserVector.State
+  import CsvParserVector.LineSplitter
   import CsvParserVector.parseLine
-  import CsvParserVector.splitBytes
 
   /**
    * Turns a stream of bytes into a stream of CSV records.
@@ -58,31 +57,34 @@ object ZioCsvParserVector {
     val maxLineLength = options.maximumLineLength
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-    def loop(state: State): ZChannel[Any, Nothing, Chunk[Byte], Any, Error, Chunk[Array[Byte]], Unit] =
+    def loop(splitter: LineSplitter): ZChannel[Any, Nothing, Chunk[Byte], Any, Error, Chunk[Array[Byte]], Unit] =
       ZChannel.readWithCause(
-        in = (bytes: Chunk[Byte]) => {
-          val (newState, lines) = splitBytes[Chunk](bytes.toArray, state)
-          if (newState.pendingLineLength > maxLineLength || lines.exists(_.length > maxLineLength)) {
-            ZChannel.fail(Error.LineTooLong(maxLineLength))
-          } else if (lines.isEmpty) {
-            loop(newState)
+        in = (bytes: Chunk[Byte]) =>
+          if (bytes.isEmpty) {
+            loop(splitter)
           } else {
-            ZChannel.write(lines) *> loop(newState)
-          }
-        },
+            splitter.splitChunk[Chunk](bytes.toArray) match {
+              case None => ZChannel.fail(Error.LineTooLong(maxLineLength))
+              case Some(lines) =>
+                if (lines.isEmpty) {
+                  loop(splitter)
+                } else {
+                  ZChannel.write(lines) *> loop(splitter)
+                }
+            }
+          },
         halt = cause => ZChannel.refailCause(cause),
         done = _ => {
-          val leftover = state.leftover
-          if (leftover.length > maxLineLength) {
+          if (splitter.leftoverLength > maxLineLength) {
             ZChannel.fail(Error.LineTooLong(maxLineLength))
-          } else if (leftover.isEmpty) {
+          } else if (!splitter.hasLeftover) {
             ZChannel.unit
           } else {
-            ZChannel.write(Chunk.single(leftover))
+            ZChannel.write(Chunk.single(splitter.finish()))
           }
         },
       )
 
-    ZPipeline.fromChannel(loop(State.initial))
+    ZPipeline.fromChannel(ZChannel.suspend(loop(new LineSplitter(maxLineLength.toLong))))
   }
 }
