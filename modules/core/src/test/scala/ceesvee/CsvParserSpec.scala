@@ -11,9 +11,11 @@ import zio.test.check
 
 import scala.util.Try
 
+private final case class LineSplitterState(chunks: List[String], leftover: String)
+
 object CsvParserSpec extends ZIOSpecDefault
   with CsvParserParserSuite
-  with CsvSplitStringsSuite[CsvParser.State]
+  with CsvSplitStringsSuite[LineSplitterState]
   with CsvParserLineSuite {
 
   private val parserIteratorSuite = suite("parse iterator")(
@@ -135,7 +137,7 @@ object CsvParserSpec extends ZIOSpecDefault
         val options = CsvParser.Options.Defaults.copy(maximumLineLength = lineLength)
         val chunks = Iterator.fill(lineLength)("a") ++ Iterator("\n", "b")
         val result = CsvParser.parse[List](chunks, options).toList
-        val (splitState, splitLines) = CsvParser.splitStrings(List.fill(lineLength)("a") :+ "\n", CsvParser.State.initial)
+        val (splitState, splitLines) = splitStrings(List.fill(lineLength)("a") :+ "\n", initialState)
         assertTrue(
           result == List(List("a" * lineLength), List("b")),
           splitLines == List("a" * lineLength),
@@ -151,29 +153,7 @@ object CsvParserSpec extends ZIOSpecDefault
     },
   )
 
-  private val splitStringsStateSuite = suite("splitStrings state")(
-    test("preserves insideQuoteIndex outside quotes") {
-      val (state, lines) = CsvParser.splitStrings(List("a,b\n", "c,d\n"), CsvParser.State.initial)
-      val (nearMinState, nearMinLines) = CsvParser.splitStrings(
-        List("a,b\n", "c,d\n"),
-        CsvParser.State(leftover = "", insideQuoteIndex = Int.MinValue, previousCarriageReturn = false),
-      )
-      assertTrue(lines == List("a,b", "c,d")) &&
-      assertTrue(state.insideQuoteIndex == -1) &&
-      assertTrue(nearMinLines == List("a,b", "c,d")) &&
-      assertTrue(nearMinState.insideQuoteIndex == -1)
-    },
-    test("empty leftover with previousCarriageReturn") {
-      val (state, lines) = CsvParser.splitStrings(
-        List("a,b\n"),
-        CsvParser.State(leftover = "", insideQuoteIndex = -1, previousCarriageReturn = true),
-      )
-      assertTrue(lines == List("a,b")) &&
-      assertTrue(state.leftover == "")
-    },
-  )
-
-  private val splitStringsWithLimitSuite = suite("splitStringsWithLimit")(
+  private val lineSplitterSuite = suite("LineSplitter")(
     test("stops early on multi-string chunk exceeding limit") {
       var pulled = 0
       val strings = new Iterable[String] {
@@ -182,7 +162,7 @@ object CsvParserSpec extends ZIOSpecDefault
           if (pulled <= 2) "ab" else throw new AssertionError("pulled past limit")
         }
       }
-      val result = CsvParser.splitStringsWithLimit[List](strings, CsvParser.State.initial, maxLineLength = 3)
+      val result = new CsvParser.LineSplitter(3L).splitAll[List](strings)
       assertTrue(result.isEmpty, pulled == 2)
     },
     test("stops early on oversized terminated line in multi-string chunk") {
@@ -193,15 +173,16 @@ object CsvParserSpec extends ZIOSpecDefault
           if (pulled == 1) "a,b\nabcd\ne,f\n" else throw new AssertionError("pulled past oversized line")
         }
       }
-      val result = CsvParser.splitStringsWithLimit[List](strings, CsvParser.State.initial, maxLineLength = 3)
+      val result = new CsvParser.LineSplitter(3L).splitAll[List](strings)
       assertTrue(result.isEmpty, pulled == 1)
     },
-    test("returns None for oversized leftover, state, or line") {
-      val r1 = CsvParser.splitStringsWithLimit[List](List("ab", "cd"), CsvParser.State.initial, maxLineLength = 3)
-      val r2 = CsvParser.splitStringsWithLimit[List](List("a,b\n" + "x" * 1000), CsvParser.State.initial, maxLineLength = 3)
-      val oversizedState = CsvParser.State(leftover = "abcd", insideQuoteIndex = -1, previousCarriageReturn = false)
-      val r3 = CsvParser.splitStringsWithLimit[List](List.empty[String], oversizedState, maxLineLength = 3)
-      val r4 = CsvParser.splitStringsWithLimit[List](List("a,b\nabcd\ne,f\n"), CsvParser.State.initial, maxLineLength = 3)
+    test("returns None for oversized leftover, line, or subsequent calls after overflow") {
+      val r1 = new CsvParser.LineSplitter(3L).splitAll[List](List("ab", "cd"))
+      val r2 = new CsvParser.LineSplitter(3L).splitAll[List](List("a,b\n" + "x" * 1000))
+      val overflowed = new CsvParser.LineSplitter(3L)
+      val _ = overflowed.splitAll[List](List("abcd"))
+      val r3 = overflowed.splitAll[List](List.empty[String])
+      val r4 = new CsvParser.LineSplitter(3L).splitAll[List](List("a,b\nabcd\ne,f\n"))
       assertTrue(r1.isEmpty, r2.isEmpty, r3.isEmpty, r4.isEmpty)
     },
   )
@@ -210,8 +191,7 @@ object CsvParserSpec extends ZIOSpecDefault
     optionsSuite,
     parserSuite,
     splitStringsSuite,
-    splitStringsStateSuite,
-    splitStringsWithLimitSuite,
+    lineSplitterSuite,
     parseLineSuite,
     parserIteratorSuite,
   )
@@ -231,10 +211,17 @@ object CsvParserSpec extends ZIOSpecDefault
     CsvParser.parseLine[List](line, options)
   }
 
-  override protected def splitStrings(strings: List[String], state: CsvParser.State) = CsvParser.splitStrings(strings, state)
+  override protected def splitStrings(strings: List[String], state: LineSplitterState) = {
+    val splitter = new CsvParser.LineSplitter(Long.MaxValue)
+    if (state.chunks.nonEmpty) {
+      val _ = splitter.splitAll[List](state.chunks)
+    }
+    val lines = splitter.splitAll[List](strings).getOrElse(throw new AssertionError("unexpected LineTooLong"))
+    (LineSplitterState(state.chunks ++ strings, splitter.finish()), lines)
+  }
 
-  override protected def initialState = CsvParser.State.initial
-  override protected def stateLeftover(s: CsvParser.State) = s.leftover
+  override protected def initialState = LineSplitterState(Nil, "")
+  override protected def stateLeftover(s: LineSplitterState) = s.leftover
 }
 
 trait CsvParserParserSuite { self: ZIOSpecDefault =>

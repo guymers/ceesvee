@@ -187,28 +187,6 @@ object CsvParser {
       ) with Error
   }
 
-  case class State(
-    leftover: String,
-    insideQuoteIndex: Int,
-    previousCarriageReturn: Boolean,
-  ) {
-    // A trailing '\r' outside quotes may be the start of a '\r\n' split across chunks.
-    private[ceesvee] def pendingLineLength: Int = {
-      if (previousCarriageReturn && insideQuoteIndex < 0 && leftover.nonEmpty) {
-        leftover.length - 1
-      } else {
-        leftover.length
-      }
-    }
-  }
-  object State {
-    val initial: State = State(
-      leftover = "",
-      insideQuoteIndex = -1,
-      previousCarriageReturn = false,
-    )
-  }
-
   @SuppressWarnings(Array(
     "org.wartremover.warts.MutableDataStructures",
     "org.wartremover.warts.Var",
@@ -234,24 +212,6 @@ object CsvParser {
       insideQuote = false
       previousCarriageReturn = false
       lineTooLong = false
-    }
-
-    def initFrom(state: State): Unit = {
-      val _ = leftover.append(state.leftover)
-      insideQuote = state.insideQuoteIndex >= 0
-      previousCarriageReturn = state.previousCarriageReturn
-      lineTooLong = pendingLineLength > maxLineLength
-    }
-
-    def toState: State = State(
-      leftover = leftover.toString,
-      insideQuoteIndex = if (insideQuote) 0 else -1,
-      previousCarriageReturn = previousCarriageReturn,
-    )
-
-    private def pendingLineLength: Long = {
-      val len = leftover.length
-      if (previousCarriageReturn && !insideQuote && len > 0) (len - 1).toLong else len.toLong
     }
 
     def splitAll[C[S] <: Iterable[S]](
@@ -354,43 +314,6 @@ object CsvParser {
         val _ = out.addOne(string.substring(sliceStart, end))
       }
     }
-  }
-
-  @SuppressWarnings(Array(
-    "org.wartremover.warts.MutableDataStructures",
-    "org.wartremover.warts.Var",
-    "org.wartremover.warts.While",
-  ))
-  def splitStrings[C[S] <: Iterable[S]](
-    strings: C[String],
-    state: State,
-  )(using f: Factory[String, C[String]]): (State, C[String]) = {
-    val builder = f.newBuilder
-    val splitter = new LineSplitter(Long.MaxValue)
-    splitter.initFrom(state)
-    var anyNonEmpty = false
-
-    val it = strings.iterator
-    while (it.hasNext) {
-      val s = it.next()
-      if (s.nonEmpty) {
-        anyNonEmpty = true
-        val _ = splitter.split(s, builder)
-      }
-    }
-
-    val finalState = if (anyNonEmpty) splitter.toState else state
-    (finalState, builder.result())
-  }
-
-  private[ceesvee] def splitStringsWithLimit[C[S] <: Iterable[S]](
-    strings: IterableOnce[String],
-    state: State,
-    maxLineLength: Int,
-  )(using f: Factory[String, C[String]]): Option[(State, C[String])] = {
-    val splitter = new LineSplitter(maxLineLength.toLong)
-    splitter.initFrom(state)
-    splitter.splitAll(strings).map(lines => (splitter.toState, lines))
   }
 
   /**
