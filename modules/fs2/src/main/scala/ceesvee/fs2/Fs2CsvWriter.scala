@@ -13,8 +13,9 @@ object Fs2CsvWriter {
   def encodeWithHeader[F[_], A](
     header: Iterable[String],
     rows: Stream[F, A],
+    options: CsvWriter.Options,
   )(using CsvRecordEncoder[A]): Stream[F, String] = {
-    Stream.emit(fieldsToLine(header)) ++ encode(rows)
+    Stream.emit(fieldsToLine(header, options)) ++ encode(rows, options)
   }
 
   /**
@@ -22,7 +23,8 @@ object Fs2CsvWriter {
    */
   def encode[F[_], A](
     rows: Stream[F, A],
+    options: CsvWriter.Options,
   )(using E: CsvRecordEncoder[A]): Stream[F, String] = {
-    rows.map(CsvWriter.encodeRow(_, E))
+    rows.map(CsvWriter.encodeRow(_, E, options))
   }
 }
