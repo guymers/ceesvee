@@ -6,6 +6,8 @@ import zio.test.ZIOSpecDefault
 import zio.test.assertCompletes
 import zio.test.assertTrue
 
+import java.net.URI
+import java.time.ZoneId
 import scala.collection.immutable.SortedMap
 import scala.util.Try
 
@@ -176,6 +178,17 @@ object CsvRecordSpec extends ZIOSpecDefault {
         val message = CsvRecordDecoder[Test].decode(fields).swap.toOption.map(_.getMessage)
 
         assertTrue(message.exists(_.startsWith(s"Failed to decode ${fields.mkString(",").take(64)} because: ")))
+      },
+      test("does not repeat long invalid URI or ZoneId in message") {
+        case class UriZone(uri: URI, zone: ZoneId) derives CsvRecordDecoder
+
+        val longUri = "https:\\" + ("a" * 1000) + "URITAIL"
+        val longZone = "A/" + ("B" * 1000) + "ZONETAIL"
+        val message = CsvRecordDecoder[UriZone].decode(Vector(longUri, longZone)).swap.toOption.map(_.getMessage)
+
+        assertTrue(
+          message.exists(m => !m.contains("URITAIL") && !m.contains("ZONETAIL") && m.length < 400),
+        )
       },
       test("formats error values with toString") {
         val record: CsvRecordDecoder.Errors.Error = CsvRecordDecoder.Errors.Record("bad record")

@@ -5,6 +5,8 @@ import zio.test.ZIOSpecDefault
 import zio.test.assertCompletes
 import zio.test.assertTrue
 
+import java.net.URI
+import java.time.ZoneId
 import scala.collection.immutable.SortedMap
 import scala.util.Try
 
@@ -78,6 +80,21 @@ object CsvHeaderSpec extends ZIOSpecDefault {
           ),
           Nil,
         )))
+      } ::
+      test("long invalid URI and ZoneId do not repeat input in message") {
+        case class UriZone(uri: URI, zone: ZoneId) derives CsvRecordDecoder
+
+        val h = CsvHeader.create[UriZone](::("uri", List("zone")))
+          .create(List("uri", "zone"))
+          .toOption
+          .get
+        val longUri = "https:\\" + ("a" * 1000) + "URITAIL"
+        val longZone = "A/" + ("B" * 1000) + "ZONETAIL"
+        val message = h.decode(Vector(longUri, longZone)).swap.toOption.map(_.getMessage)
+
+        assertTrue(
+          message.exists(m => !m.contains("URITAIL") && !m.contains("ZONETAIL") && m.length < 400),
+        )
       } :: Nil
     }*),
     suite("custom errors")(

@@ -359,11 +359,24 @@ object CsvFieldSpec extends ZIOSpecDefault {
         },
         test("empty") {
           val result = CsvFieldDecoder[ZoneId].decode("")
-          assertTrue(result.isLeft)
+          assertTrue(result == Left(Error("", "invalid zone id")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[ZoneId].decode("A/B")
-          assertTrue(result == Left(Error("A/B", "Unknown time-zone ID: A/B")))
+          assertTrue(result == Left(Error("A/B", "unknown zone id")))
+        },
+        test("long invalid does not repeat input in message") {
+          val unknown = "A/" + ("B" * 1000) + "TAIL"
+          val invalidFormat = " " + ("B" * 1000) + "TAIL"
+          val unknownResult = CsvFieldDecoder[ZoneId].decode(unknown)
+          val invalidFormatResult = CsvFieldDecoder[ZoneId].decode(invalidFormat)
+
+          assertTrue(
+            unknownResult == Left(Error(unknown, "unknown zone id")),
+            invalidFormatResult == Left(Error(invalidFormat, "invalid zone id")),
+            unknownResult.swap.toOption.exists(e => !e.getMessage.contains("TAIL") && e.getMessage.length < 150),
+            invalidFormatResult.swap.toOption.exists(e => !e.getMessage.contains("TAIL") && e.getMessage.length < 150),
+          )
         },
       ),
     ),
@@ -397,8 +410,38 @@ object CsvFieldSpec extends ZIOSpecDefault {
         val result = CsvFieldDecoder[URI].decode("https:\\example.com")
         assertTrue(result == Left(Error(
           "https:\\example.com",
-          "Illegal character in opaque part at index 6: https:\\example.com",
+          "Illegal character in opaque part at index 6",
         )))
+      },
+      test("long invalid does not repeat input in message") {
+        val longUri = "https:\\" + ("a" * 1000) + "TAIL"
+        val result = CsvFieldDecoder[URI].decode(longUri)
+        assertTrue(
+          result == Left(Error(longUri, "Illegal character in opaque part at index 6")),
+          result.swap.toOption.exists(e => !e.getMessage.contains("TAIL") && e.getMessage.length < 150),
+        )
+      },
+    ),
+    suite("error")(
+      test("truncates raw and reason in message") {
+        val raw = "r" * 200
+        val reason = "e" * 200
+        val err = Error(raw, reason)
+
+        assertTrue(
+          err.raw == raw,
+          err.reason == reason,
+          err.getMessage == s"Failed to decode ${"r" * 64} because: ${"e" * 128}",
+        )
+      },
+      test("instanceIllegalArgument truncates long exception message") {
+        val decoder = CsvFieldDecoder.instanceIllegalArgument[Int](s => throw new IllegalArgumentException(s"bad: $s"))
+        val raw = "x" * 1000 + "TAIL"
+        val result = decoder.decode(raw)
+
+        assertTrue(
+          result.swap.toOption.exists(e => !e.getMessage.contains("TAIL") && e.getMessage.length <= 220),
+        )
       },
     ),
     suite("combinators")(
