@@ -2,6 +2,7 @@ package ceesvee
 
 import scala.collection.immutable.ArraySeq
 import scala.collection.immutable.SortedMap
+import scala.collection.immutable.SortedSet
 import scala.util.control.NoStackTrace
 
 final class CsvHeader[T] private (
@@ -15,8 +16,22 @@ final class CsvHeader[T] private (
    *
    * If a column name occurs more than once the first occurrence is used.
    */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   def create(headerFields: Iterable[String]): Either[CsvHeader.MissingHeaders, CsvHeader.Decoder[T]] = {
-    val headerFieldsWithIndex = headerFields.iterator.zipWithIndex.distinctBy(_._1).toMap
+    var remaining = SortedSet.from(headers)
+    var headerFieldsWithIndex = SortedMap.empty[String, Int]
+    val fields = headerFields.iterator
+    var index = 0
+
+    while (fields.hasNext && remaining.nonEmpty) {
+      val field = fields.next()
+      if (remaining.contains(field)) {
+        remaining = remaining - field
+        headerFieldsWithIndex = headerFieldsWithIndex.updated(field, index)
+      }
+      index += 1
+    }
+
     val (missing, ordering) = headers.partitionMap { header =>
       headerFieldsWithIndex.get(header).toRight(header)
     }
