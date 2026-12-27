@@ -18,6 +18,11 @@ object CsvReaderSpec extends ZIOSpecDefault {
       test("rejects negative maximumLineLength") {
         assert(CsvReader.Options.Defaults.copy(maximumLineLength = -1))(Assertion.throwsA[IllegalArgumentException])
       },
+      test("rejects invalid commentPrefix") {
+        assert(CsvReader.Options.Defaults.copy(commentPrefix = Some("\"")))(Assertion.throwsA[IllegalArgumentException]) &&
+        assert(CsvReader.Options.Defaults.copy(commentPrefix = Some("#\n")))(Assertion.throwsA[IllegalArgumentException]) &&
+        assert(CsvReader.Options.Defaults.copy(commentPrefix = Some(" #")))(Assertion.throwsA[IllegalArgumentException])
+      },
     ),
     suite("decode")(
       test("valid and invalid rows") {

@@ -23,7 +23,7 @@ object CsvReader {
       trim: CsvParser.Options.Trim,
       delimiter: CsvParser.Options.Delimiter,
     ) extends Options {
-      require(maximumLineLength >= 0, s"maximumLineLength must be non-negative, got ${maximumLineLength.toString}")
+      CsvParser.Options.validate(this)
     }
 
     def apply(

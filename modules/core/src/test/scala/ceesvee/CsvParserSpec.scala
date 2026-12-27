@@ -151,6 +151,41 @@ object CsvParserSpec extends ZIOSpecDefault
     test("rejects negative maximumLineLength") {
       assert(CsvParser.Options.Defaults.copy(maximumLineLength = -1))(Assertion.throwsA[IllegalArgumentException])
     },
+    test("rejects commentPrefix starting with double quote") {
+      assert(CsvParser.Options.Defaults.copy(commentPrefix = Some("\"")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(CsvParser.Options.Defaults.copy(commentPrefix = Some("\"comment")))(Assertion.throwsA[IllegalArgumentException])
+    },
+    test("rejects commentPrefix containing line breaks") {
+      assert(CsvParser.Options.Defaults.copy(commentPrefix = Some("#\n")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(CsvParser.Options.Defaults.copy(commentPrefix = Some("#\r")))(Assertion.throwsA[IllegalArgumentException])
+    },
+    test("rejects commentPrefix starting with whitespace when trim removes leading whitespace") {
+      val commaTrimTrue = CsvParser.Options.Defaults.copy(trim = CsvParser.Options.Trim.True)
+      val commaTrimStart = CsvParser.Options.Defaults.copy(trim = CsvParser.Options.Trim.Start)
+      val tabTrimTrue =
+        CsvParser.Options.Defaults.copy(trim = CsvParser.Options.Trim.True, delimiter = CsvParser.Options.Delimiter.Tab)
+
+      assert(commaTrimTrue.copy(commentPrefix = Some(" #")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(commaTrimTrue.copy(commentPrefix = Some("\t#")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(commaTrimTrue.copy(commentPrefix = Some("\u2003#")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(commaTrimStart.copy(commentPrefix = Some(" #")))(Assertion.throwsA[IllegalArgumentException]) &&
+      assert(tabTrimTrue.copy(commentPrefix = Some(" #")))(Assertion.throwsA[IllegalArgumentException])
+    },
+    test("allows commentPrefix starting with whitespace when leading whitespace is preserved") {
+      val commaTrimFalse = CsvParser.Options.Defaults.copy(trim = CsvParser.Options.Trim.False, commentPrefix = Some(" #"))
+      val commaTrimEnd = CsvParser.Options.Defaults.copy(trim = CsvParser.Options.Trim.End, commentPrefix = Some(" #"))
+      val tabTrimTrue = CsvParser.Options.Defaults.copy(
+        trim = CsvParser.Options.Trim.True,
+        delimiter = CsvParser.Options.Delimiter.Tab,
+        commentPrefix = Some("\t#"),
+      )
+
+      assertTrue(
+        commaTrimFalse.commentPrefix.contains(" #"),
+        commaTrimEnd.commentPrefix.contains(" #"),
+        tabTrimTrue.commentPrefix.contains("\t#"),
+      )
+    },
   )
 
   private val lineSplitterSuite = suite("LineSplitter")(

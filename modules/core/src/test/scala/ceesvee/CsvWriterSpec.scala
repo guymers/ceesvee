@@ -1,9 +1,9 @@
 package ceesvee
 
+import zio.test.Assertion
 import zio.test.ZIOSpecDefault
+import zio.test.assert
 import zio.test.assertTrue
-
-import scala.util.Try
 
 object CsvWriterSpec extends ZIOSpecDefault {
   import CsvWriter.quoteField
@@ -14,14 +14,12 @@ object CsvWriterSpec extends ZIOSpecDefault {
         assertTrue(CsvWriter.Options.Defaults.commentPrefix.isEmpty)
       },
       test("rejects commentPrefix starting with double quote") {
-        assertTrue(
-          Try(CsvWriter.Options(commentPrefix = Some("\""))).failed.toOption.exists(
-            _.isInstanceOf[IllegalArgumentException],
-          ),
-          Try(CsvWriter.Options(commentPrefix = Some("\"comment"))).failed.toOption.exists(
-            _.isInstanceOf[IllegalArgumentException],
-          ),
-        )
+        assert(CsvWriter.Options(commentPrefix = Some("\"")))(Assertion.throwsA[IllegalArgumentException]) &&
+        assert(CsvWriter.Options(commentPrefix = Some("\"comment")))(Assertion.throwsA[IllegalArgumentException])
+      },
+      test("rejects commentPrefix containing line breaks") {
+        assert(CsvWriter.Options(commentPrefix = Some("#\n")))(Assertion.throwsA[IllegalArgumentException]) &&
+        assert(CsvWriter.Options(commentPrefix = Some("#\r")))(Assertion.throwsA[IllegalArgumentException])
       },
       test("accepts valid commentPrefix values") {
         assertTrue(
@@ -148,7 +146,7 @@ object CsvWriterSpec extends ZIOSpecDefault {
 
         assertTrue(encodeOne(("a,b", 1))(using custom) == "\"a,b\",1") &&
         assertTrue(encodeOne((("a,b", 1), 2))(using custom.product(CsvRecordEncoder[Int])) == "\"a,b\",1,2") &&
-        assertTrue(Try(encodeOne("a")(using bad)).failed.toOption.exists(_.isInstanceOf[IllegalArgumentException]))
+        assert(encodeOne("a")(using bad))(Assertion.throwsA[IllegalArgumentException])
       },
       test("commentPrefix quotes matching first field") {
         val opts = CsvWriter.Options(commentPrefix = Some("#"))
