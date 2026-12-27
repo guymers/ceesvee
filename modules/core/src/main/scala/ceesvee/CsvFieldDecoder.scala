@@ -1,8 +1,10 @@
 package ceesvee
 
 import java.net.URI
+import java.net.URISyntaxException
 import java.time.*
 import java.time.format.DateTimeParseException
+import java.time.zone.ZoneRulesException
 import java.util.UUID
 import scala.annotation.switch
 import scala.util.control.NoStackTrace
@@ -26,7 +28,7 @@ trait CsvFieldDecoder[A] { self =>
 object CsvFieldDecoder extends CsvFieldDecoder1 {
 
   case class Error(raw: String, reason: String)
-    extends RuntimeException(s"Failed to decode ${raw.take(64)} because: $reason")
+    extends RuntimeException(s"Failed to decode ${raw.take(64)} because: ${reason.take(128)}")
     with NoStackTrace
 
   def apply[A](using D: CsvFieldDecoder[A]): CsvFieldDecoder[A] = D
@@ -119,11 +121,21 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     try {
       Right(ZoneId.of(str))
     } catch {
-      case e: DateTimeException => Left(Error(str, Option(e.getMessage).getOrElse("invalid zone id")))
+      case _: ZoneRulesException => Left(Error(str, "unknown zone id"))
+      case _: DateTimeException => Left(Error(str, "invalid zone id"))
     }
   }
 
-  given uri: CsvFieldDecoder[URI] = instanceIllegalArgument(URI.create(_))
+  given uri: CsvFieldDecoder[URI] = instance { str =>
+    try {
+      Right(new URI(str))
+    } catch {
+      case e: URISyntaxException =>
+        val base = Option(e.getReason).getOrElse("invalid URI")
+        val reason = if (e.getIndex >= 0) s"$base at index ${e.getIndex.toString}" else base
+        Left(Error(str, reason))
+    }
+  }
   given uuid: CsvFieldDecoder[UUID] = instanceIllegalArgument(UUID.fromString(_))
 
   def instanceIllegalArgument[T](parse: String => T): CsvFieldDecoder[T] = instance { str =>
