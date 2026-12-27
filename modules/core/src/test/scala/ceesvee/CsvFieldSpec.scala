@@ -1,7 +1,9 @@
 package ceesvee
 
+import zio.test.Assertion
 import zio.test.Gen
 import zio.test.ZIOSpecDefault
+import zio.test.assert
 import zio.test.assertCompletes
 import zio.test.assertTrue
 import zio.test.check
@@ -207,6 +209,52 @@ object CsvFieldSpec extends ZIOSpecDefault {
         test("large") {
           assertGolden(BigInt("9" * 50))
         },
+        test("at default maximum length") {
+          val maxLen = CsvFieldDecoder.DefaultMaximumBigNumberLength
+          assertGolden(BigInt("9" * maxLen))
+        },
+        test("exceeds default maximum length") {
+          val maxLen = CsvFieldDecoder.DefaultMaximumBigNumberLength
+          val raw = "9" * (maxLen + 1)
+          val result = CsvFieldDecoder[BigInt].decode(raw)
+          assertTrue(
+            result == Left(Error(raw, s"numeric value exceeded maximum length of ${maxLen.toString}, required big int")),
+          )
+        },
+        test("rejects huge digit string without quadratic parsing") {
+          val raw = "9" * 1_000_000
+          val result = CsvFieldDecoder.bigInt.decode(raw)
+          assertTrue(
+            result == Left(Error(
+              raw,
+              s"numeric value exceeded maximum length of ${CsvFieldDecoder.DefaultMaximumBigNumberLength.toString}, required big int",
+            )),
+            result.swap.toOption.exists(_.getMessage.length <= 220),
+          )
+        },
+        test("custom maximum length") {
+          val raw = "9" * (CsvFieldDecoder.DefaultMaximumBigNumberLength + 10)
+          val decoder = CsvFieldDecoder.bigInt(maximumLength = raw.length)
+          val tooLong = raw + "9"
+          assertTrue(
+            decoder.decode(raw) == Right(BigInt(raw)),
+            decoder.decode(tooLong) == Left(Error(
+              tooLong,
+              s"numeric value exceeded maximum length of ${raw.length.toString}, required big int",
+            )),
+          )
+        },
+        test("custom maximum length overrides default in record derivation") {
+          case class Row(amount: BigInt)
+          val raw = "9" * (CsvFieldDecoder.DefaultMaximumBigNumberLength + 10)
+          given CsvFieldDecoder[BigInt] = CsvFieldDecoder.bigInt(raw.length)
+          val recordDecoder = CsvRecordDecoder.derived[Row]
+          assertTrue(recordDecoder.decode(Vector(raw)) == Right(Row(BigInt(raw))))
+        },
+        test("rejects non-positive maximum length") {
+          assert(CsvFieldDecoder.bigInt(0))(Assertion.throwsA[IllegalArgumentException]) &&
+          assert(CsvFieldDecoder.bigInt(-1))(Assertion.throwsA[IllegalArgumentException])
+        },
         test("empty") {
           val result = CsvFieldDecoder[BigInt].decode("")
           assertTrue(result == Left(Error("", "invalid numeric value, required big int")))
@@ -221,6 +269,57 @@ object CsvFieldSpec extends ZIOSpecDefault {
           check(Gen.bigDecimal(Double.MinValue, Double.MaxValue)) { d =>
             assertGolden(d)
           }
+        },
+        test("at default maximum length") {
+          val maxLen = CsvFieldDecoder.DefaultMaximumBigNumberLength
+          val raw = "9" * (maxLen - 3) + ".99"
+          assertTrue(
+            raw.length == maxLen,
+            CsvFieldDecoder[BigDecimal].decode(raw) == Right(BigDecimal(raw)),
+          )
+        },
+        test("exceeds default maximum length") {
+          val maxLen = CsvFieldDecoder.DefaultMaximumBigNumberLength
+          val raw = "9" * (maxLen - 2) + ".99"
+          val result = CsvFieldDecoder[BigDecimal].decode(raw)
+          assertTrue(
+            raw.length == maxLen + 1,
+            result == Left(Error(raw, s"numeric value exceeded maximum length of ${maxLen.toString}, required big decimal")),
+          )
+        },
+        test("rejects huge digit string without quadratic parsing") {
+          val raw = "9" * 1_000_000
+          val result = CsvFieldDecoder.bigDecimal.decode(raw)
+          assertTrue(
+            result == Left(Error(
+              raw,
+              s"numeric value exceeded maximum length of ${CsvFieldDecoder.DefaultMaximumBigNumberLength.toString}, required big decimal",
+            )),
+            result.swap.toOption.exists(_.getMessage.length <= 220),
+          )
+        },
+        test("custom maximum length") {
+          val raw = "9" * (CsvFieldDecoder.DefaultMaximumBigNumberLength + 10) + ".5"
+          val decoder = CsvFieldDecoder.bigDecimal(maximumLength = raw.length)
+          val tooLong = raw + "5"
+          assertTrue(
+            decoder.decode(raw) == Right(BigDecimal(raw)),
+            decoder.decode(tooLong) == Left(Error(
+              tooLong,
+              s"numeric value exceeded maximum length of ${raw.length.toString}, required big decimal",
+            )),
+          )
+        },
+        test("custom maximum length overrides default in record derivation") {
+          case class Row(amount: BigDecimal)
+          val raw = "9" * (CsvFieldDecoder.DefaultMaximumBigNumberLength + 10) + ".5"
+          given CsvFieldDecoder[BigDecimal] = CsvFieldDecoder.bigDecimal(raw.length)
+          val recordDecoder = CsvRecordDecoder.derived[Row]
+          assertTrue(recordDecoder.decode(Vector(raw)) == Right(Row(BigDecimal(raw))))
+        },
+        test("rejects non-positive maximum length") {
+          assert(CsvFieldDecoder.bigDecimal(0))(Assertion.throwsA[IllegalArgumentException]) &&
+          assert(CsvFieldDecoder.bigDecimal(-1))(Assertion.throwsA[IllegalArgumentException])
         },
         test("empty") {
           val result = CsvFieldDecoder[BigDecimal].decode("")
