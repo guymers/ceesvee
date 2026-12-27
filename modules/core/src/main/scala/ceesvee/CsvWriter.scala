@@ -21,10 +21,10 @@ object CsvWriter {
     case class Impl(
       commentPrefix: Option[String],
     ) extends Options {
-      require(
-        !commentPrefix.exists(_.startsWith("\"")),
-        "commentPrefix must not start with '\"'",
-      )
+      commentPrefix.filter(_.nonEmpty).foreach { prefix =>
+        require(!prefix.startsWith("\""), "commentPrefix must not start with '\"'")
+        require(!prefix.contains('\n') && !prefix.contains('\r'), "commentPrefix must not contain line breaks")
+      }
     }
 
     def apply(

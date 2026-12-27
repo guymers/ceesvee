@@ -7,6 +7,11 @@ import scala.collection.mutable
 object CsvParser {
 
   trait Options {
+
+    /**
+     * Lines starting with this prefix (after trimming according to `trim`) are
+     * skipped as comments. An empty string disables comment handling.
+     */
     def commentPrefix: Option[String]
 
     /**
@@ -37,7 +42,26 @@ object CsvParser {
       trim: Trim,
       delimiter: Options.Delimiter,
     ) extends Options {
-      require(maximumLineLength >= 0, s"maximumLineLength must be non-negative, got ${maximumLineLength.toString}")
+      Options.validate(this)
+    }
+
+    private[ceesvee] def validate(options: Options): Unit = {
+      require(
+        options.maximumLineLength >= 0,
+        s"maximumLineLength must be non-negative, got ${options.maximumLineLength.toString}",
+      )
+      options.commentPrefix.filter(_.nonEmpty).foreach { prefix =>
+        require(!prefix.startsWith("\""), "commentPrefix must not start with '\"'")
+        require(!prefix.contains('\n') && !prefix.contains('\r'), "commentPrefix must not contain line breaks")
+        if (options.trim == Trim.True || options.trim == Trim.Start) {
+          val first = prefix.charAt(0)
+          val stripped = options.delimiter match {
+            case Delimiter.Comma => isWhitespace(first)
+            case Delimiter.Tab => isNonTabWhitespace(first)
+          }
+          require(!stripped, "commentPrefix must not start with whitespace when trim removes leading whitespace")
+        }
+      }
     }
 
     def apply(
