@@ -14,17 +14,17 @@ class WriterBenchmark {
 
   @Benchmark
   def ceesveeFieldsToLine: List[String] = {
-    fields.map(CsvWriter.fieldsToLine)
+    fields.map(CsvWriter.fieldsToLine(_, CsvWriter.Options.Defaults))
   }
 
   @Benchmark
   def ceesveeFieldsToLineWithoutQuoting: List[String] = {
-    plainFields.map(CsvWriter.fieldsToLine)
+    plainFields.map(CsvWriter.fieldsToLine(_, CsvWriter.Options.Defaults))
   }
 
   @Benchmark
   def ceesveeEncodeWithHeader: List[String] = {
-    CsvWriter.encodeWithHeader(header, rows.iterator).toList
+    CsvWriter.encodeWithHeader(header, rows.iterator, CsvWriter.Options.Defaults).toList
   }
 }
 object WriterBenchmark {

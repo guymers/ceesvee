@@ -14,8 +14,9 @@ object ZioCsvWriter {
   def encodeWithHeader[R, E, A](
     header: Iterable[String],
     rows: ZStream[R, E, A],
+    options: CsvWriter.Options,
   )(using CsvRecordEncoder[A], ZIOTrace): ZStream[R, E, String] = {
-    ZStream.succeed(fieldsToLine(header)) ++ encode(rows)
+    ZStream.succeed(fieldsToLine(header, options)) ++ encode(rows, options)
   }
 
   /**
@@ -23,7 +24,8 @@ object ZioCsvWriter {
    */
   def encode[R, E, A](
     rows: ZStream[R, E, A],
+    options: CsvWriter.Options,
   )(using encoder: CsvRecordEncoder[A], trace: ZIOTrace): ZStream[R, E, String] = {
-    rows.map(CsvWriter.encodeRow(_, encoder))
+    rows.map(CsvWriter.encodeRow(_, encoder, options))
   }
 }

@@ -75,19 +75,19 @@ The writer takes any `Iterable[String]` of header names and always uses `,` as t
 `Iterator`
 ```scala
 val rows: Iterator[Test] = ???
-val lines: Iterator[String] = CsvWriter.encodeWithHeader(Test.header, rows)
+val lines: Iterator[String] = CsvWriter.encodeWithHeader(Test.header, rows, options)
 ```
 
 `fs2`
 ```scala
 val rows: fs2.Stream[F, Test] = ???
-val lines: fs2.Stream[F, String] = Fs2CsvWriter.encodeWithHeader(Test.header, rows)
+val lines: fs2.Stream[F, String] = Fs2CsvWriter.encodeWithHeader(Test.header, rows, options)
 ```
 
 `zio`
 ```scala
 val rows: zio.stream.ZStream[R, E, Test] = ???
-val lines: zio.stream.ZStream[R, E, String] = ZioCsvWriter.encodeWithHeader(Test.header, rows)
+val lines: zio.stream.ZStream[R, E, String] = ZioCsvWriter.encodeWithHeader(Test.header, rows, options)
 ```
 
 #### Vector API

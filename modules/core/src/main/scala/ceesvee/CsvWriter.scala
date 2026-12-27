@@ -2,14 +2,47 @@ package ceesvee
 
 object CsvWriter {
 
+  trait Options {
+
+    /**
+     * Comment line prefix used when reading the output.
+     *
+     * When set to a non-empty string, the first field of a row is quoted if
+     * leaving it unquoted would make the line start with this prefix.
+     */
+    def commentPrefix: Option[String]
+  }
+  object Options {
+
+    val Defaults: Impl = apply(
+      commentPrefix = None,
+    )
+
+    case class Impl(
+      commentPrefix: Option[String],
+    ) extends Options {
+      require(
+        !commentPrefix.exists(_.startsWith("\"")),
+        "commentPrefix must not start with '\"'",
+      )
+    }
+
+    def apply(
+      commentPrefix: Option[String],
+    ): Impl = Impl(
+      commentPrefix = commentPrefix,
+    )
+  }
+
   /**
    * Encode rows into CSV lines prepending the given header.
    */
   def encodeWithHeader[T](
     header: Iterable[String],
     rows: Iterator[T],
+    options: Options,
   )(using CsvRecordEncoder[T]): Iterator[String] = {
-    Iterator(fieldsToLine(header)) ++ encode(rows)
+    Iterator(fieldsToLine(header, options)) ++ encode(rows, options)
   }
 
   private val DefaultLineCapacity = 64
@@ -19,12 +52,13 @@ object CsvWriter {
    */
   def encode[T](
     rows: Iterator[T],
+    options: Options,
   )(using E: CsvRecordEncoder[T]): Iterator[String] = {
-    rows.map(encodeRow(_, E))
+    rows.map(encodeRow(_, E, options))
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private[ceesvee] def encodeRow[T](row: T, E: CsvRecordEncoder[T]): String = {
+  private[ceesvee] def encodeRow[T](row: T, E: CsvRecordEncoder[T], options: Options): String = {
     val numFields = E.numFields
     val fields = new Array[String](numFields)
     E.encodeInto(row, fields, 0)
@@ -32,7 +66,7 @@ object CsvWriter {
       ""
     } else {
       val builder = new java.lang.StringBuilder(DefaultLineCapacity)
-      appendField(builder, fields(0))
+      appendFirstField(builder, fields(0), hasMoreFields = numFields > 1, options)
       var i = 1
       while (i < numFields) {
         val _ = builder.append(',')
@@ -47,12 +81,13 @@ object CsvWriter {
    * Encode fields into a single CSV line.
    */
   @SuppressWarnings(Array("org.wartremover.warts.While"))
-  def fieldsToLine(fields: Iterable[String]): String = {
+  def fieldsToLine(fields: Iterable[String], options: Options): String = {
     val builder = new java.lang.StringBuilder(DefaultLineCapacity)
     val it = fields.iterator
 
     if (it.hasNext) {
-      appendField(builder, it.next())
+      val first = it.next()
+      appendFirstField(builder, first, hasMoreFields = it.hasNext, options)
       while (it.hasNext) {
         val _ = builder.append(',')
         appendField(builder, it.next())
@@ -78,6 +113,33 @@ object CsvWriter {
       CsvParser.isWhitespace(s.charAt(s.length - 1)) ||
       containsSpecialCharacter(s)
     )
+  }
+
+  private def appendFirstField(
+    builder: java.lang.StringBuilder,
+    field: String,
+    hasMoreFields: Boolean,
+    options: Options,
+  ): Unit = {
+    if (needsFirstFieldQuoting(field, hasMoreFields, options)) {
+      appendQuotedField(builder, field)
+    } else {
+      val _ = builder.append(field)
+    }
+  }
+
+  private def needsFirstFieldQuoting(
+    field: String,
+    hasMoreFields: Boolean,
+    options: Options,
+  ): Boolean = {
+    needsQuoting(field) ||
+    (options.commentPrefix match {
+      case Some(prefix) if prefix.nonEmpty =>
+        field.startsWith(prefix) ||
+        (hasMoreFields && field.length < prefix.length && prefix.charAt(field.length) == ',' && prefix.startsWith(field))
+      case _ => false
+    })
   }
 
   private def appendField(builder: java.lang.StringBuilder, field: String): Unit = {
