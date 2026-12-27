@@ -8,11 +8,10 @@ import ceesvee.CsvParser
 
 object ZioCsvParser {
   import CsvParser.Error
-  import CsvParser.State
+  import CsvParser.LineSplitter
   import CsvParser.canIgnoreLines
   import CsvParser.ignoreLine
   import CsvParser.parseLine
-  import CsvParser.splitStringsWithLimit
 
   /**
    * Turns a stream of strings into a stream of CSV records.
@@ -50,31 +49,30 @@ object ZioCsvParser {
     val maxLineLength = options.maximumLineLength
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-    def loop(state: State): ZChannel[Any, Nothing, Chunk[String], Any, CsvParser.Error, Chunk[String], Unit] =
+    def loop(splitter: LineSplitter): ZChannel[Any, Nothing, Chunk[String], Any, CsvParser.Error, Chunk[String], Unit] =
       ZChannel.readWithCause(
         in = (strings: Chunk[String]) =>
-          splitStringsWithLimit[Chunk](strings, state, maxLineLength) match {
+          splitter.splitAll[Chunk](strings) match {
             case None => ZChannel.fail(Error.LineTooLong(maxLineLength))
-            case Some((newState, lines)) =>
+            case Some(lines) =>
               if (lines.isEmpty) {
-                loop(newState)
+                loop(splitter)
               } else {
-                ZChannel.write(lines) *> loop(newState)
+                ZChannel.write(lines) *> loop(splitter)
               }
           },
         halt = cause => ZChannel.refailCause(cause),
         done = _ => {
-          val leftover = state.leftover
-          if (leftover.length > maxLineLength) {
+          if (splitter.leftoverLength > maxLineLength) {
             ZChannel.fail(Error.LineTooLong(maxLineLength))
-          } else if (leftover.isEmpty) {
+          } else if (!splitter.hasLeftover) {
             ZChannel.unit
           } else {
-            ZChannel.write(Chunk.single(leftover))
+            ZChannel.write(Chunk.single(splitter.finish()))
           }
         },
       )
 
-    ZPipeline.fromChannel(loop(State.initial))
+    ZPipeline.fromChannel(ZChannel.suspend(loop(new LineSplitter(maxLineLength.toLong))))
   }
 }

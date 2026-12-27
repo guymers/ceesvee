@@ -153,31 +153,27 @@ object CsvParser {
     // empty strings cannot produce a line, filtering them here keeps hasNext consistent
     private var chunks = in.filter(_.nonEmpty)
     private val toOutput = mutable.Queue.empty[String]
-    private var state = State.initial
+    private val splitter = new LineSplitter(options.maximumLineLength.toLong)
 
-    override def hasNext = toOutput.nonEmpty || state.leftover.nonEmpty || chunks.hasNext
+    override def hasNext = toOutput.nonEmpty || splitter.hasLeftover || chunks.hasNext
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
         toOutput.dequeue()
       } else if (chunks.hasNext) {
-        val newState = splitString(chunks.next(), state, toOutput)
-        if (newState.pendingLineLength > options.maximumLineLength || toOutput.exists(_.length > options.maximumLineLength)) {
+        if (!splitter.split(chunks.next(), toOutput)) {
           toOutput.clear()
-          state = State.initial
+          splitter.reset()
           chunks = Iterator.empty
           throw Error.LineTooLong(options.maximumLineLength)
         } else {
-          state = newState
           next()
         }
-      } else if (state.leftover.length > options.maximumLineLength) {
-        state = State.initial
+      } else if (splitter.leftoverLength > options.maximumLineLength) {
+        splitter.reset()
         throw Error.LineTooLong(options.maximumLineLength)
-      } else if (state.leftover.nonEmpty) {
-        val leftover = state.leftover
-        state = State.initial
-        leftover
+      } else if (splitter.hasLeftover) {
+        splitter.finish()
       } else {
         throw new NoSuchElementException("next on empty iterator")
       }
@@ -218,126 +214,183 @@ object CsvParser {
     "org.wartremover.warts.Var",
     "org.wartremover.warts.While",
   ))
+  private[ceesvee] final class LineSplitter(maxLineLength: Long) {
+    private val leftover = new java.lang.StringBuilder
+    private var insideQuote = false
+    private var previousCarriageReturn = false
+    private var lineTooLong = false
+
+    def hasLeftover: Boolean = leftover.length > 0
+    def leftoverLength: Int = leftover.length
+
+    def finish(): String = {
+      val result = leftover.toString
+      reset()
+      result
+    }
+
+    def reset(): Unit = {
+      leftover.setLength(0)
+      insideQuote = false
+      previousCarriageReturn = false
+      lineTooLong = false
+    }
+
+    def initFrom(state: State): Unit = {
+      val _ = leftover.append(state.leftover)
+      insideQuote = state.insideQuoteIndex >= 0
+      previousCarriageReturn = state.previousCarriageReturn
+      lineTooLong = pendingLineLength > maxLineLength
+    }
+
+    def toState: State = State(
+      leftover = leftover.toString,
+      insideQuoteIndex = if (insideQuote) 0 else -1,
+      previousCarriageReturn = previousCarriageReturn,
+    )
+
+    private def pendingLineLength: Long = {
+      val len = leftover.length
+      if (previousCarriageReturn && !insideQuote && len > 0) (len - 1).toLong else len.toLong
+    }
+
+    def splitAll[C[S] <: Iterable[S]](
+      strings: IterableOnce[String],
+    )(using f: Factory[String, C[String]]): Option[C[String]] = {
+      if (lineTooLong) {
+        None
+      } else {
+        val builder = f.newBuilder
+        val it = strings.iterator
+        while (it.hasNext && !lineTooLong) {
+          val _ = split(it.next(), builder)
+        }
+        if (lineTooLong) None else Some(builder.result())
+      }
+    }
+
+    def split(string: String, out: mutable.Growable[String]): Boolean = {
+      if (lineTooLong) {
+        false
+      } else if (string.isEmpty) {
+        true
+      } else {
+        val len = string.length
+        var i = 0
+        var sliceStart = 0
+
+        if (leftover.length > 0 && !insideQuote && previousCarriageReturn && string.charAt(0) == '\n') {
+          val lineLen = (leftover.length - 1).toLong
+          if (lineLen > maxLineLength) {
+            lineTooLong = true
+          } else {
+            leftover.setLength(leftover.length - 1)
+            val _ = out.addOne(leftover.toString)
+            leftover.setLength(0)
+            i = 1
+            sliceStart = 1
+          }
+        }
+
+        while (i < len && !lineTooLong) {
+          val c = string.charAt(i)
+          if (c > '"') {
+            i += 1
+          } else if (c == '"') {
+            insideQuote = !insideQuote
+            i += 1
+          } else if (c == '\n') {
+            if (insideQuote) {
+              i += 1
+            } else {
+              emitLine(string, sliceStart, i, out)
+              i += 1
+              sliceStart = i
+            }
+          } else if (c == '\r') {
+            if (insideQuote || (i + 1) == len) {
+              i += 1
+            } else if (string.charAt(i + 1) == '\n') {
+              emitLine(string, sliceStart, i, out)
+              i += 2
+              sliceStart = i
+            } else {
+              i += 1
+            }
+          } else {
+            i += 1
+          }
+        }
+
+        if (!lineTooLong) {
+          if (sliceStart < len) {
+            val newLen = leftover.length.toLong + (len - sliceStart)
+            val nextPreviousCarriageReturn = string.charAt(len - 1) == '\r'
+            val nextPendingLen = if (nextPreviousCarriageReturn && !insideQuote) newLen - 1L else newLen
+            if (nextPendingLen > maxLineLength) {
+              lineTooLong = true
+            } else {
+              val _ = leftover.append(string, sliceStart, len)
+              previousCarriageReturn = nextPreviousCarriageReturn
+            }
+          } else {
+            previousCarriageReturn = false
+          }
+        }
+
+        !lineTooLong
+      }
+    }
+
+    private def emitLine(string: String, sliceStart: Int, end: Int, out: mutable.Growable[String]): Unit = {
+      val lineLen = leftover.length.toLong + (end - sliceStart)
+      if (lineLen > maxLineLength) {
+        lineTooLong = true
+      } else if (leftover.length > 0) {
+        val _ = leftover.append(string, sliceStart, end)
+        val _ = out.addOne(leftover.toString)
+        leftover.setLength(0)
+      } else {
+        val _ = out.addOne(string.substring(sliceStart, end))
+      }
+    }
+  }
+
+  @SuppressWarnings(Array(
+    "org.wartremover.warts.MutableDataStructures",
+    "org.wartremover.warts.Var",
+    "org.wartremover.warts.While",
+  ))
   def splitStrings[C[S] <: Iterable[S]](
     strings: C[String],
     state: State,
   )(using f: Factory[String, C[String]]): (State, C[String]) = {
     val builder = f.newBuilder
-    var currentState = state
+    val splitter = new LineSplitter(Long.MaxValue)
+    splitter.initFrom(state)
+    var anyNonEmpty = false
 
     val it = strings.iterator
     while (it.hasNext) {
-      currentState = splitString(it.next(), currentState, builder)
+      val s = it.next()
+      if (s.nonEmpty) {
+        anyNonEmpty = true
+        val _ = splitter.split(s, builder)
+      }
     }
 
-    (currentState, builder.result())
+    val finalState = if (anyNonEmpty) splitter.toState else state
+    (finalState, builder.result())
   }
 
-  @SuppressWarnings(Array(
-    "org.wartremover.warts.MutableDataStructures",
-    "org.wartremover.warts.Var",
-    "org.wartremover.warts.While",
-  ))
   private[ceesvee] def splitStringsWithLimit[C[S] <: Iterable[S]](
     strings: IterableOnce[String],
     state: State,
     maxLineLength: Int,
   )(using f: Factory[String, C[String]]): Option[(State, C[String])] = {
-    if (state.pendingLineLength > maxLineLength) {
-      None
-    } else {
-      val builder = f.newBuilder
-      var lineTooLong = false
-      val limitedOut = new mutable.Growable[String] {
-        override def addOne(elem: String) = {
-          if (elem.length > maxLineLength) {
-            lineTooLong = true
-          } else if (!lineTooLong) {
-            val _ = builder.addOne(elem)
-          }
-          this
-        }
-        override def clear() = builder.clear()
-        override def knownSize = builder.knownSize
-      }
-      var currentState = state
-
-      val it = strings.iterator
-      while (it.hasNext && !lineTooLong && currentState.pendingLineLength <= maxLineLength) {
-        currentState = splitString(it.next(), currentState, limitedOut)
-      }
-
-      if (lineTooLong || currentState.pendingLineLength > maxLineLength) {
-        None
-      } else {
-        Some((currentState, builder.result()))
-      }
-    }
-  }
-
-  @SuppressWarnings(Array(
-    "org.wartremover.warts.MutableDataStructures",
-    "org.wartremover.warts.Var",
-    "org.wartremover.warts.While",
-  ))
-  private def splitString(
-    string: String,
-    state: State,
-    out: mutable.Growable[String],
-  ): State = {
-    if (string.isEmpty) {
-      state
-    } else {
-      val leftover = state.leftover
-      val concat = if (leftover.isEmpty) string else leftover.concat(string)
-      val len = concat.length
-      var insideQuote = state.insideQuoteIndex >= 0
-      var i =
-        if (!insideQuote && state.previousCarriageReturn && leftover.nonEmpty) leftover.length - 1
-        else leftover.length
-      var sliceStart = 0
-
-      while (i < len) {
-        val c = concat.charAt(i)
-        if (c > '"') {
-          i += 1
-        } else if (c == '"') {
-          insideQuote = !insideQuote
-          i += 1
-        } else if (c == '\n') {
-          if (insideQuote) {
-            i += 1
-          } else {
-            val _ = out.addOne(concat.substring(sliceStart, i))
-            i += 1
-            sliceStart = i
-          }
-        } else if (c == '\r') {
-          if (insideQuote) {
-            i += 1
-          } else if ((i + 1) == len) { // last char; previousCarriageReturn set later
-            i += 1
-          } else if (concat.charAt(i + 1) == '\n') {
-            val _ = out.addOne(concat.substring(sliceStart, i))
-            i += 2
-            sliceStart = i
-          } else {
-            i += 1
-          }
-        } else {
-          i += 1
-        }
-      }
-
-      val nextInsideQuoteIndex = if (insideQuote) 0 else -1
-      val nextPreviousCarriageReturn = concat.charAt(len - 1) == '\r'
-      val nextLeftover = concat.substring(sliceStart, len)
-      State(
-        nextLeftover,
-        insideQuoteIndex = nextInsideQuoteIndex,
-        previousCarriageReturn = nextPreviousCarriageReturn,
-      )
-    }
+    val splitter = new LineSplitter(maxLineLength.toLong)
+    splitter.initFrom(state)
+    splitter.splitAll(strings).map(lines => (splitter.toState, lines))
   }
 
   /**

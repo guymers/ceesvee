@@ -130,6 +130,18 @@ object CsvParserSpec extends ZIOSpecDefault
         assertTrue(!it.hasNext) &&
         assertTrue(pulled == 1)
       },
+      test("long line in 1-character chunks with raised maximumLineLength") {
+        val lineLength = 200_000
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = lineLength)
+        val chunks = Iterator.fill(lineLength)("a") ++ Iterator("\n", "b")
+        val result = CsvParser.parse[List](chunks, options).toList
+        val (splitState, splitLines) = CsvParser.splitStrings(List.fill(lineLength)("a") :+ "\n", CsvParser.State.initial)
+        assertTrue(
+          result == List(List("a" * lineLength), List("b")),
+          splitLines == List("a" * lineLength),
+          splitState.leftover == "",
+        )
+      },
     ),
   )
 
@@ -315,6 +327,38 @@ trait CsvParserParserSuite { self: ZIOSpecDefault =>
             splitCrLf == Chunk(List("")),
             trailingCr == Left(CsvParser.Error.LineTooLong(0)),
             nonEmpty == Left(CsvParser.Error.LineTooLong(0)),
+          )
+        }
+      },
+      test("CRLF split across many tiny chunks at exact limit") {
+        for {
+          r63 <- parseChunks(
+            List.fill(63)("a") ++ List("\r", "\n", "b"),
+            CsvParser.Options.Defaults.copy(maximumLineLength = 63),
+          )
+          r64 <- parseChunks(
+            List.fill(64)("a") ++ List("\r", "\n", "b"),
+            CsvParser.Options.Defaults.copy(maximumLineLength = 64),
+          )
+          eof63 <- parseChunks(
+            List.fill(63)("a") ++ List("\r"),
+            CsvParser.Options.Defaults.copy(maximumLineLength = 63),
+          ).either
+          mixed <- parseChunks(
+            List("x" * 130) ++ List.fill(70)("y") ++ List("z" * 130, "\r", "\n") ++ List.fill(70)("w"),
+            CsvParser.Options.Defaults.copy(maximumLineLength = 330),
+          )
+          quoted <- parseChunks(
+            List("\"") ++ List.fill(65)("q") ++ List("\n") ++ List.fill(65)("r") ++ List("\"\n", "end"),
+            CsvParser.Options.Defaults.copy(maximumLineLength = 133),
+          )
+        } yield {
+          assertTrue(
+            r63 == Chunk(List("a" * 63), List("b")),
+            r64 == Chunk(List("a" * 64), List("b")),
+            eof63 == Left(CsvParser.Error.LineTooLong(63)),
+            mixed == Chunk(List("x" * 130 + "y" * 70 + "z" * 130), List("w" * 70)),
+            quoted == Chunk(List("q" * 65 + "\n" + "r" * 65), List("end")),
           )
         }
       },

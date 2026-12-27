@@ -11,11 +11,10 @@ import scala.collection.immutable.ArraySeq
 
 object Fs2CsvParser {
   import CsvParser.Error
-  import CsvParser.State
+  import CsvParser.LineSplitter
   import CsvParser.canIgnoreLines
   import CsvParser.ignoreLine
   import CsvParser.parseLine
-  import CsvParser.splitStringsWithLimit
 
   /**
    * Turns a stream of strings into a stream of CSV records.
@@ -59,31 +58,31 @@ object Fs2CsvParser {
   ): fs2Pipe[F, String, String] = {
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-    def go(stream: Stream[F, String], state: State, first: Boolean): Pull[F, String, Unit] =
+    def go(stream: Stream[F, String], splitter: LineSplitter, first: Boolean): Pull[F, String, Unit] =
       stream.pull.uncons.flatMap {
         case None if first => Pull.done // fs2.text.lines does this so I assume it is important
 
         case None =>
-          if (state.leftover.length > options.maximumLineLength) {
+          if (splitter.leftoverLength > options.maximumLineLength) {
             Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
-          } else if (state.leftover.isEmpty) {
+          } else if (!splitter.hasLeftover) {
             Pull.output(Chunk.empty)
           } else {
-            Pull.output1(state.leftover)
+            Pull.output1(splitter.finish())
           }
 
         case Some((chunk, stream)) =>
-          splitStringsWithLimit[ArraySeq](chunk.iterator, state, options.maximumLineLength) match {
+          splitter.splitAll[ArraySeq](chunk.iterator) match {
             case None => Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
-            case Some((newState, lines)) =>
+            case Some(lines) =>
               if (lines.isEmpty) {
-                go(stream, newState, first = false)
+                go(stream, splitter, first = false)
               } else {
-                Pull.output(Chunk.from(lines)) >> go(stream, newState, first = false)
+                Pull.output(Chunk.from(lines)) >> go(stream, splitter, first = false)
               }
           }
       }
 
-    s => Stream.suspend(go(s, State.initial, first = true).stream)
+    s => Stream.suspend(go(s, new LineSplitter(options.maximumLineLength.toLong), first = true).stream)
   }
 }
