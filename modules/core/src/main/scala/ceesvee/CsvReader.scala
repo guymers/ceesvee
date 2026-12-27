@@ -46,8 +46,10 @@ object CsvReader {
    *
    * CSV lines are reordered based on the given headers.
    *
-   * The first record is consumed as the header, so it is read when this method
-   * is called.
+   * The first record is consumed as the header when this method is called.
+   *
+   * Blank and comment lines are skipped according to `options` before reading
+   * the header; quote the first column if it starts with `commentPrefix`.
    *
    * The input strings must contain new lines as they are split on them. Line
    * oriented streams such as `Files.lines` or `Source.getLines` must not be
