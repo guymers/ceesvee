@@ -287,6 +287,44 @@ object CsvHeaderSpec extends ZIOSpecDefault {
         })
       },
     ),
+    suite("wide and colliding headers")(
+      test("handles many colliding header names without quadratic degradation") {
+        val colliding = (0 until 16).foldLeft(Vector("")) { (acc, _) =>
+          acc.flatMap(s => Vector(s + "Aa", s + "BB"))
+        }
+        val expected = colliding.takeRight(3)
+        val collidingHeader = CsvHeader.create(::(expected(0), List(expected(1), expected(2))))(using Test.decoder)
+
+        val decoder = collidingHeader.create(colliding).toOption.get
+        val row = Vector.fill(colliding.length - 3)("") ++ Vector("str", "1", "true")
+
+        val missing = header.create(colliding :+ "b")
+
+        assertTrue(
+          colliding.length == 65536,
+          colliding.map(_.hashCode).distinct.length == 1,
+          decoder.decode(row) == Right(Test("str", 1, c = true)),
+          missing == Left(CsvHeader.MissingHeaders(::("a", List("c")))),
+        )
+      },
+      test("stops scanning header fields once all expected headers are found") {
+        var pulled = 0
+        val fields = new Iterable[String] {
+          override def iterator: Iterator[String] = List("b", "a", "c", "d", "e").iterator.map { f =>
+            pulled += 1
+            f
+          }
+        }
+
+        val decoder = header.create(fields).toOption.get
+        val row = Vector("1", "str", "true", "extra1", "extra2")
+
+        assertTrue(
+          pulled == 3,
+          decoder.decode(row) == Right(Test("str", 1, c = true)),
+        )
+      },
+    ),
   )
 
   case class Test(
