@@ -19,8 +19,11 @@ object ZioCsvReaderVector {
    * The bytes are interpreted as UTF-8. A UTF-8 BOM is not stripped: drop the
    * leading bytes before calling this method.
    *
-   * Fails with [[Error.MissingHeaders]] if the first line does not contain all
-   * the headers, including when the input is empty.
+   * Blank and comment lines are skipped according to `options` before reading
+   * the header; quote the first column if it starts with `commentPrefix`.
+   *
+   * Fails with [[Error.MissingHeaders]] if the header record does not contain
+   * all the headers, including when the input is empty.
    *
    * Requires the Java vector API to be available at runtime:
    * `--add-modules=jdk.incubator.vector`.

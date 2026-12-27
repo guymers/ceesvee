@@ -29,8 +29,11 @@ object ZioCsvReader {
    * The input strings must contain new lines as they are split on them. Do not
    * feed line oriented streams directly.
    *
-   * Fails with [[Error.MissingHeaders]] if the first line does not contain all
-   * the headers, including when the input is empty.
+   * Blank and comment lines are skipped according to `options` before reading
+   * the header; quote the first column if it starts with `commentPrefix`.
+   *
+   * Fails with [[Error.MissingHeaders]] if the header record does not contain
+   * all the headers, including when the input is empty.
    */
   def decodeWithHeader[R, E, T](
     stream: ZStream[R, E, String],

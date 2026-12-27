@@ -26,7 +26,10 @@ object Fs2CsvReader {
    * Raises a [[ceesvee.CsvParser.Error.LineTooLong]] if a line is longer than
    * `maximumLineLength`.
    *
-   * Raises a [[CsvHeader.MissingHeaders]] if the first line does not contain
+   * Blank and comment lines are skipped according to `options` before reading
+   * the header; quote the first column if it starts with `commentPrefix`.
+   *
+   * Raises a [[CsvHeader.MissingHeaders]] if the header record does not contain
    * all the headers, including when the input is empty.
    */
   def decodeWithHeader[F[_]: RaiseThrowable, T](
