@@ -7,6 +7,8 @@ import zio.test.assertTrue
 
 import java.net.URI
 import java.time.ZoneId
+import scala.collection.immutable.AbstractMap
+import scala.collection.immutable.ListMap
 import scala.collection.immutable.SortedMap
 import scala.util.Try
 
@@ -94,6 +96,49 @@ object CsvHeaderSpec extends ZIOSpecDefault {
 
         assertTrue(
           message.exists(m => !m.contains("URITAIL") && !m.contains("ZONETAIL") && m.length < 400),
+        )
+      } ::
+      test("truncates raw map preview without scanning past the preview limit") {
+        val entries = (0 until 100).map(i => s"col$i" -> ("v" * 20)).toList
+        var pulled = 0
+        val countingMap = new AbstractMap[String, String] {
+          private val underlying = ListMap.from(entries)
+          override def get(key: String): Option[String] = underlying.get(key)
+          override def removed(key: String): Map[String, String] = underlying.removed(key)
+          override def updated[V1 >: String](key: String, value: V1): Map[String, V1] = underlying.updated(key, value)
+          override def iterator: Iterator[(String, String)] = underlying.iterator.map { entry =>
+            pulled += 1
+            entry
+          }
+        }
+
+        val err = CsvHeader.Errors(
+          countingMap,
+          SortedMap("col0" -> CsvRecordDecoder.Errors.Field.Custom("bad")),
+          Nil,
+        )
+        val expected = s"Failed to decode ${entries.map { case (k, v) => s"$k -> $v" }.mkString(",").take(64)} because: column col0 bad"
+
+        assertTrue(
+          err.getMessage == expected,
+          pulled <= 4,
+        )
+      } ::
+      test("preview matches mkString truncation at boundaries and with oversized fields") {
+        val empty = ListMap.empty[String, String]
+        val single = ListMap("a" -> "1")
+        val atBoundaryMinusOne = ListMap("a" -> ("x" * 58), "b" -> "next")
+        val atBoundary = ListMap("a" -> ("x" * 59), "b" -> "next")
+        val splitArrow = ListMap("k" * 62 -> "val")
+        val oversized = ListMap("a" -> ("x" * 10000), "b" -> "invalid")
+
+        assertTrue(
+          ErrorPreview.formatMap(empty) == empty.mkString(",").take(64),
+          ErrorPreview.formatMap(single) == single.mkString(",").take(64),
+          ErrorPreview.formatMap(atBoundaryMinusOne) == atBoundaryMinusOne.mkString(",").take(64),
+          ErrorPreview.formatMap(atBoundary) == atBoundary.mkString(",").take(64),
+          ErrorPreview.formatMap(splitArrow) == splitArrow.mkString(",").take(64),
+          ErrorPreview.formatMap(oversized) == oversized.mkString(",").take(64),
         )
       } :: Nil
     }*),

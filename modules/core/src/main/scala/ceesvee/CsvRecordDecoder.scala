@@ -146,7 +146,7 @@ object CsvRecordDecoder extends CsvRecordDecoder1 {
     private lazy val message = {
       val recordReasons = records.map(e => s"record ${e.toString}")
       val fieldReasons = errors.toList.map({ case (i, e) => s"index ${i.toString} ${e.toString}" })
-      s"Failed to decode ${raw.mkString(",").take(64)} because: ${(recordReasons ++ fieldReasons).mkString(";")}"
+      s"Failed to decode ${ErrorPreview.formatFields(raw)} because: ${(recordReasons ++ fieldReasons).mkString(";")}"
     }
 
     override def getMessage = message

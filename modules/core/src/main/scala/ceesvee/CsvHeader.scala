@@ -73,7 +73,7 @@ object CsvHeader {
     private lazy val message = {
       val recordReasons = records.map(e => s"record ${e.toString}")
       val columnReasons = errors.toList.map({ case (h, e) => s"column $h ${e.toString}" })
-      s"Failed to decode ${raw.mkString(",").take(64)} because: ${(recordReasons ++ columnReasons).mkString(";")}"
+      s"Failed to decode ${ErrorPreview.formatMap(raw)} because: ${(recordReasons ++ columnReasons).mkString(";")}"
     }
 
     override def getMessage = message
