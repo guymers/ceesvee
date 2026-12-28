@@ -93,6 +93,37 @@ object CsvParserSpec extends ZIOSpecDefault with ceesvee.CsvParserParserSuite {
         second <- stream.compile.toList
       } yield assertTrue(first == List("a,b", "c,d"), second == List("a,b", "c,d"))
     },
+    test("splitLines emits bounded chunks for large single string and multi-string chunks") {
+      val count = CsvParser.MaxLinesPerChunk * 3 + 7
+      val singleString = Stream.emit((0 until count).map(i => s"r${i.toString}").mkString("\r\n")).covary[Task]
+      val multiString = Stream.chunk(fs2.Chunk.from((0 until count).map(i => s"r${i.toString}\n"))).covary[Task]
+
+      for {
+        singleChunks <- singleString.through(Fs2CsvParser.splitLines(CsvParser.Options.Defaults)).chunks.compile.toList
+        multiChunks <- multiString.through(Fs2CsvParser.splitLines(CsvParser.Options.Defaults)).chunks.compile.toList
+      } yield {
+        val expected = (0 until count).map(i => s"r${i.toString}").toList
+        assertTrue(
+          singleChunks.map(_.size) == List.fill(3)(CsvParser.MaxLinesPerChunk) ::: List(6, 1),
+          singleChunks.flatMap(_.toList) == expected,
+          multiChunks.map(_.size) == (List.fill(3)(CsvParser.MaxLinesPerChunk) :+ 7),
+          multiChunks.flatMap(_.toList) == expected,
+        )
+      }
+    },
+    test("oversized line after more than MaxLinesPerChunk lines fails without pulling next chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val prefix = "a,b\n" * (CsvParser.MaxLinesPerChunk + 5)
+      val stream = (Stream.emit(prefix + "abcd\ne,f") ++ Stream.never[Task]).covary[Task]
+      stream
+        .through(Fs2CsvParser.parse(options))
+        .compile
+        .drain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

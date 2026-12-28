@@ -160,6 +160,8 @@ object CsvParser {
     options.commentPrefix.filter(_.nonEmpty).exists(line.startsWith(_))
   }
 
+  private[ceesvee] val MaxLinesPerChunk: Int = 256
+
   /**
    * Splits the given strings into CSV lines by splitting on either '\r\n' or
    * '\n'.
@@ -179,13 +181,14 @@ object CsvParser {
     private val toOutput = mutable.Queue.empty[String]
     private val splitter = new LineSplitter(options.maximumLineLength.toLong)
 
-    override def hasNext = toOutput.nonEmpty || splitter.hasLeftover || chunks.hasNext
+    override def hasNext = toOutput.nonEmpty || splitter.hasPending || splitter.hasLeftover || chunks.hasNext
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
         toOutput.dequeue()
-      } else if (chunks.hasNext) {
-        if (!splitter.split(chunks.next(), toOutput)) {
+      } else if (splitter.hasPending || chunks.hasNext) {
+        if (!splitter.hasPending) splitter.load(chunks.next())
+        if (splitter.splitPending(toOutput, MaxLinesPerChunk) < 0) {
           toOutput.clear()
           splitter.reset()
           chunks = Iterator.empty
@@ -218,12 +221,20 @@ object CsvParser {
   ))
   private[ceesvee] final class LineSplitter(maxLineLength: Long) {
     private val leftover = new java.lang.StringBuilder
+    private var pending = ""
+    private var pendingOffset = 0
     private var insideQuote = false
     private var previousCarriageReturn = false
     private var lineTooLong = false
 
     def hasLeftover: Boolean = leftover.length > 0
     def leftoverLength: Int = leftover.length
+    def hasPending: Boolean = pendingOffset < pending.length
+
+    def load(string: String): Unit = {
+      pending = string
+      pendingOffset = 0
+    }
 
     def finish(): String = {
       val result = leftover.toString
@@ -233,6 +244,8 @@ object CsvParser {
 
     def reset(): Unit = {
       leftover.setLength(0)
+      pending = ""
+      pendingOffset = 0
       insideQuote = false
       previousCarriageReturn = false
       lineTooLong = false
@@ -241,88 +254,129 @@ object CsvParser {
     def splitAll[C[S] <: Iterable[S]](
       strings: IterableOnce[String],
     )(using f: Factory[String, C[String]]): Option[C[String]] = {
+      splitNext[C](strings.iterator, Int.MaxValue)
+    }
+
+    def splitNext[C[S] <: Iterable[S]](
+      strings: Iterator[String],
+      maxLines: Int,
+    )(using f: Factory[String, C[String]]): Option[C[String]] = {
       if (lineTooLong) {
         None
       } else {
         val builder = f.newBuilder
-        val it = strings.iterator
-        while (it.hasNext && !lineTooLong) {
-          val _ = split(it.next(), builder)
+        var remaining = maxLines
+        while (remaining > 0 && !lineTooLong && (hasPending || strings.hasNext)) {
+          if (!hasPending) load(strings.next())
+          val emitted = splitPending(builder, remaining)
+          if (emitted > 0) remaining -= emitted
         }
         if (lineTooLong) None else Some(builder.result())
       }
     }
 
     def split(string: String, out: mutable.Growable[String]): Boolean = {
+      load(string)
+      splitPending(out, Int.MaxValue) >= 0
+    }
+
+    /**
+     * Splits the currently loaded string, emitting at most `maxLines` lines to
+     * `out`. Returns the number of lines emitted, or `-1` if a line exceeded
+     * `maxLineLength`.
+     */
+    def splitPending(out: mutable.Growable[String], maxLines: Int): Int = {
       if (lineTooLong) {
-        false
-      } else if (string.isEmpty) {
-        true
+        -1
       } else {
+        val string = pending
         val len = string.length
-        var i = 0
-        var sliceStart = 0
-
-        if (leftover.length > 0 && !insideQuote && previousCarriageReturn && string.charAt(0) == '\n') {
-          val lineLen = (leftover.length - 1).toLong
-          if (lineLen > maxLineLength) {
-            lineTooLong = true
-          } else {
-            leftover.setLength(leftover.length - 1)
-            val _ = out.addOne(leftover.toString)
-            leftover.setLength(0)
-            i = 1
-            sliceStart = 1
+        if (pendingOffset >= len || maxLines <= 0) {
+          if (pendingOffset >= len) {
+            pending = ""
+            pendingOffset = 0
           }
-        }
+          0
+        } else {
+          var i = pendingOffset
+          var sliceStart = pendingOffset
+          var emitted = 0
 
-        while (i < len && !lineTooLong) {
-          val c = string.charAt(i)
-          if (c > '"') {
-            i += 1
-          } else if (c == '"') {
-            insideQuote = !insideQuote
-            i += 1
-          } else if (c == '\n') {
-            if (insideQuote) {
-              i += 1
-            } else {
-              emitLine(string, sliceStart, i, out)
-              i += 1
-              sliceStart = i
-            }
-          } else if (c == '\r') {
-            if (insideQuote || (i + 1) == len) {
-              i += 1
-            } else if (string.charAt(i + 1) == '\n') {
-              emitLine(string, sliceStart, i, out)
-              i += 2
-              sliceStart = i
-            } else {
-              i += 1
-            }
-          } else {
-            i += 1
-          }
-        }
-
-        if (!lineTooLong) {
-          if (sliceStart < len) {
-            val newLen = leftover.length.toLong + (len - sliceStart)
-            val nextPreviousCarriageReturn = string.charAt(len - 1) == '\r'
-            val nextPendingLen = if (nextPreviousCarriageReturn && !insideQuote) newLen - 1L else newLen
-            if (nextPendingLen > maxLineLength) {
+          if (leftover.length > 0 && !insideQuote && previousCarriageReturn && string.charAt(i) == '\n') {
+            val lineLen = (leftover.length - 1).toLong
+            if (lineLen > maxLineLength) {
               lineTooLong = true
             } else {
-              val _ = leftover.append(string, sliceStart, len)
-              previousCarriageReturn = nextPreviousCarriageReturn
+              leftover.setLength(leftover.length - 1)
+              val _ = out.addOne(leftover.toString)
+              leftover.setLength(0)
+              previousCarriageReturn = false
+              emitted = 1
+              i += 1
+              sliceStart = i
             }
-          } else {
+          }
+
+          while (i < len && !lineTooLong && emitted < maxLines) {
+            val c = string.charAt(i)
+            if (c > '"') {
+              i += 1
+            } else if (c == '"') {
+              insideQuote = !insideQuote
+              i += 1
+            } else if (c == '\n') {
+              if (insideQuote) {
+                i += 1
+              } else {
+                emitLine(string, sliceStart, i, out)
+                emitted += 1
+                i += 1
+                sliceStart = i
+              }
+            } else if (c == '\r') {
+              if (insideQuote || (i + 1) == len) {
+                i += 1
+              } else if (string.charAt(i + 1) == '\n') {
+                emitLine(string, sliceStart, i, out)
+                emitted += 1
+                i += 2
+                sliceStart = i
+              } else {
+                i += 1
+              }
+            } else {
+              i += 1
+            }
+          }
+
+          if (lineTooLong) {
+            pending = ""
+            pendingOffset = 0
+            -1
+          } else if (emitted == maxLines && i < len) {
             previousCarriageReturn = false
+            pendingOffset = i
+            emitted
+          } else {
+            pending = ""
+            pendingOffset = 0
+            if (sliceStart < len) {
+              val newLen = leftover.length.toLong + (len - sliceStart)
+              val nextPreviousCarriageReturn = string.charAt(len - 1) == '\r'
+              val nextPendingLen = if (nextPreviousCarriageReturn && !insideQuote) newLen - 1L else newLen
+              if (nextPendingLen > maxLineLength) {
+                lineTooLong = true
+              } else {
+                val _ = leftover.append(string, sliceStart, len)
+                previousCarriageReturn = nextPreviousCarriageReturn
+              }
+            } else {
+              previousCarriageReturn = false
+            }
+
+            if (lineTooLong) -1 else emitted
           }
         }
-
-        !lineTooLong
       }
     }
 

@@ -56,6 +56,19 @@ object Fs2CsvParser {
   def splitLines[F[_]: RaiseThrowable](
     options: CsvParser.Options,
   ): fs2Pipe[F, String, String] = {
+    val maxLineLength = options.maximumLineLength
+
+    @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+    def drain(it: Iterator[String], rest: Stream[F, String], splitter: LineSplitter): Pull[F, String, Unit] =
+      splitter.splitNext[ArraySeq](it, CsvParser.MaxLinesPerChunk) match {
+        case None => Pull.raiseError[F](Error.LineTooLong(maxLineLength))
+        case Some(lines) if splitter.hasPending || it.hasNext =>
+          Pull.output(Chunk.from(lines)) >> drain(it, rest, splitter)
+        case Some(lines) if lines.isEmpty =>
+          go(rest, splitter, first = false)
+        case Some(lines) =>
+          Pull.output(Chunk.from(lines)) >> go(rest, splitter, first = false)
+      }
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
     def go(stream: Stream[F, String], splitter: LineSplitter, first: Boolean): Pull[F, String, Unit] =
@@ -63,26 +76,18 @@ object Fs2CsvParser {
         case None if first => Pull.done // fs2.text.lines does this so I assume it is important
 
         case None =>
-          if (splitter.leftoverLength > options.maximumLineLength) {
-            Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
+          if (splitter.leftoverLength > maxLineLength) {
+            Pull.raiseError[F](Error.LineTooLong(maxLineLength))
           } else if (!splitter.hasLeftover) {
             Pull.output(Chunk.empty)
           } else {
             Pull.output1(splitter.finish())
           }
 
-        case Some((chunk, stream)) =>
-          splitter.splitAll[ArraySeq](chunk.iterator) match {
-            case None => Pull.raiseError[F](Error.LineTooLong(options.maximumLineLength))
-            case Some(lines) =>
-              if (lines.isEmpty) {
-                go(stream, splitter, first = false)
-              } else {
-                Pull.output(Chunk.from(lines)) >> go(stream, splitter, first = false)
-              }
-          }
+        case Some((chunk, rest)) =>
+          drain(chunk.iterator, rest, splitter)
       }
 
-    s => Stream.suspend(go(s, new LineSplitter(options.maximumLineLength.toLong), first = true).stream)
+    s => Stream.suspend(go(s, new LineSplitter(maxLineLength.toLong), first = true).stream)
   }
 }

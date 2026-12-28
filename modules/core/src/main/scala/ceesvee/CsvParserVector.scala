@@ -48,13 +48,14 @@ object CsvParserVector {
     private val toOutput = mutable.Queue.empty[Array[Byte]]
     private val splitter = new LineSplitter(options.maximumLineLength)
 
-    override def hasNext = toOutput.nonEmpty || splitter.hasLeftover || chunks.hasNext
+    override def hasNext = toOutput.nonEmpty || splitter.hasPending || splitter.hasLeftover || chunks.hasNext
 
     @tailrec override def next() = {
       if (toOutput.nonEmpty) {
         toOutput.dequeue()
-      } else if (chunks.hasNext) {
-        if (!splitter.split(chunks.next(), toOutput)) {
+      } else if (splitter.hasPending || chunks.hasNext) {
+        if (!splitter.hasPending) splitter.load(chunks.next())
+        if (!splitter.splitPending(toOutput, CsvParser.MaxLinesPerChunk)) {
           toOutput.clear()
           splitter.reset()
           chunks = Iterator.empty
@@ -89,12 +90,20 @@ object CsvParserVector {
     private val maxBufferSize = Math.min(maxLineLength.toLong + 1L, (Int.MaxValue - 8).toLong)
     private var leftoverBuf = Array.emptyByteArray
     private var leftoverLen = 0
+    private var pending = Array.emptyByteArray
+    private var pendingOffset = 0
     private var insideQuote = false
     private var prevCarriageReturn = false
     private var lineTooLong = false
 
     def hasLeftover: Boolean = leftoverLen > 0
     def leftoverLength: Int = leftoverLen
+    def hasPending: Boolean = pendingOffset < pending.length
+
+    def load(bytes: Array[Byte]): Unit = {
+      pending = bytes
+      pendingOffset = 0
+    }
 
     def finish(): Array[Byte] = {
       val result = arraySlice(leftoverBuf, 0, leftoverLen)
@@ -105,6 +114,8 @@ object CsvParserVector {
     def reset(): Unit = {
       leftoverBuf = Array.emptyByteArray
       leftoverLen = 0
+      pending = Array.emptyByteArray
+      pendingOffset = 0
       insideQuote = false
       prevCarriageReturn = false
       lineTooLong = false
@@ -113,82 +124,126 @@ object CsvParserVector {
     def splitChunk[C[S] <: Iterable[S]](
       bytes: Array[Byte],
     )(using f: Factory[Array[Byte], C[Array[Byte]]]): Option[C[Array[Byte]]] = {
+      load(bytes)
+      splitNext[C](Int.MaxValue)
+    }
+
+    def splitNext[C[S] <: Iterable[S]](
+      maxLines: Int,
+    )(using f: Factory[Array[Byte], C[Array[Byte]]]): Option[C[Array[Byte]]] = {
       if (lineTooLong) {
         None
       } else {
         val builder = f.newBuilder
-        if (split(bytes, builder)) Some(builder.result()) else None
+        if (splitPending(builder, maxLines)) Some(builder.result()) else None
       }
     }
 
     def split(bytes: Array[Byte], out: mutable.Growable[Array[Byte]]): Boolean = {
+      load(bytes)
+      splitPending(out, Int.MaxValue)
+    }
+
+    /**
+     * Splits the currently loaded bytes, emitting at most `maxLines` lines to
+     * `out`. Returns `false` if a line exceeded `maxLineLength`.
+     */
+    def splitPending(out: mutable.Growable[Array[Byte]], maxLines: Int): Boolean = {
       if (lineTooLong) {
         false
-      } else if (bytes.isEmpty) {
-        true
       } else {
-        var sliceStart = 0
-        val loopBound = ByteVectorSpecies.loopBound(bytes.length)
-        var i = 0
-
-        while (i < bytes.length && !lineTooLong) {
-          val vector = if (i >= loopBound) {
-            val m = ByteVectorSpecies.indexInRange(i, bytes.length)
-            ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
-          } else {
-            ByteVector.fromArray(ByteVectorSpecies, bytes, i)
+        val bytes = pending
+        val startIndex = pendingOffset
+        if (startIndex >= bytes.length || maxLines <= 0) {
+          if (startIndex >= bytes.length) {
+            pending = Array.emptyByteArray
+            pendingOffset = 0
           }
+          true
+        } else {
+          var sliceStart = startIndex
+          val fullVectorLimit = bytes.length - ByteVectorSpecies.length
+          var i = startIndex
+          var emitted = 0
 
-          val quotes = vector.eq(Quote).toLong
-          val quoteMask = setAllBitsBetweenQuotes(quotes, insideQuote)
-          if ((java.lang.Long.bitCount(quotes) & 1) != 0) insideQuote = !insideQuote
+          while (i < bytes.length && !lineTooLong && emitted < maxLines) {
+            val vector = if (i > fullVectorLimit) {
+              val m = ByteVectorSpecies.indexInRange(i, bytes.length)
+              ByteVector.fromArray(ByteVectorSpecies, bytes, i, m)
+            } else {
+              ByteVector.fromArray(ByteVectorSpecies, bytes, i)
+            }
 
-          val crIgnoringWithinQuotes = vector.eq(CarriageReturn).toLong & ~quoteMask
-          var nlIgnoringWithinQuotes = vector.eq(NewLine).toLong & ~quoteMask
+            val quotes = vector.eq(Quote).toLong
+            val quoteMask = setAllBitsBetweenQuotes(quotes, insideQuote)
+            if ((java.lang.Long.bitCount(quotes) & 1) != 0) insideQuote = !insideQuote
 
-          /* \ = \r, | = \n
-              a\|b\c|"d\|e"|f
-              000000010000100 = quotes
-              000000011111100 = quoteMask
-              010010000100000 = crChars
-              010010000000000 = crIgnoringWithinQuotes
-              001000100010010 = nlChars
-              001000100000010 = nlIgnoringWithinQuotes
-           */
+            val crIgnoringWithinQuotes = vector.eq(CarriageReturn).toLong & ~quoteMask
+            var nlIgnoringWithinQuotes = vector.eq(NewLine).toLong & ~quoteMask
 
-          while (nlIgnoringWithinQuotes != 0L && !lineTooLong) {
-            val r = java.lang.Long.numberOfTrailingZeros(nlIgnoringWithinQuotes)
-            nlIgnoringWithinQuotes &= nlIgnoringWithinQuotes - 1L
+            /* \ = \r, | = \n
+                a\|b\c|"d\|e"|f
+                000000010000100 = quotes
+                000000011111100 = quoteMask
+                010010000100000 = crChars
+                010010000000000 = crIgnoringWithinQuotes
+                001000100010010 = nlChars
+                001000100000010 = nlIgnoringWithinQuotes
+             */
 
-            val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && ((crIgnoringWithinQuotes & (1L << (r - 1))) != 0L))
+            while (nlIgnoringWithinQuotes != 0L && !lineTooLong && emitted < maxLines) {
+              val r = java.lang.Long.numberOfTrailingZeros(nlIgnoringWithinQuotes)
+              nlIgnoringWithinQuotes &= nlIgnoringWithinQuotes - 1L
 
-            val sliceTo = i + r
-            val crFromPreviousChunk = i == 0 && r == 0 && isPrevCr
-            val prefixLen = if (crFromPreviousChunk && leftoverLen > 0) leftoverLen - 1 else leftoverLen
-            val to = if (isPrevCr && !crFromPreviousChunk) sliceTo - 1 else sliceTo
+              val isPrevCr = (r == 0 && prevCarriageReturn) || (r > 0 && ((crIgnoringWithinQuotes & (1L << (r - 1))) != 0L))
 
-            emitLine(bytes, sliceStart, to, prefixLen, out)
-            sliceStart = sliceTo + 1
-          }
+              val sliceTo = i + r
+              val crFromPreviousChunk = i == startIndex && r == 0 && isPrevCr
+              val prefixLen = if (crFromPreviousChunk && leftoverLen > 0) leftoverLen - 1 else leftoverLen
+              val to = if (isPrevCr && !crFromPreviousChunk) sliceTo - 1 else sliceTo
 
-          if (!lineTooLong) {
-            val vectorLength = Math.min(ByteVectorSpecies.length, bytes.length - i)
-            prevCarriageReturn = (crIgnoringWithinQuotes & (1L << (vectorLength - 1))) != 0L
-            i = i + vectorLength
+              emitLine(bytes, sliceStart, to, prefixLen, out)
+              emitted += 1
+              sliceStart = sliceTo + 1
+            }
 
-            val currentPendingLen = leftoverLen.toLong + (i - sliceStart).toLong -
-              (if (prevCarriageReturn) 1L else 0L)
-            if (currentPendingLen > maxLineLength.toLong) {
-              lineTooLong = true
+            if (!lineTooLong && emitted < maxLines) {
+              val vectorLength = Math.min(ByteVectorSpecies.length, bytes.length - i)
+              prevCarriageReturn = (crIgnoringWithinQuotes & (1L << (vectorLength - 1))) != 0L
+              i = i + vectorLength
+
+              val currentPendingLen = leftoverLen.toLong + (i - sliceStart).toLong -
+                (if (prevCarriageReturn) 1L else 0L)
+              if (currentPendingLen > maxLineLength.toLong) {
+                lineTooLong = true
+              }
             }
           }
-        }
 
-        if (!lineTooLong && sliceStart < bytes.length) {
-          appendLeftover(bytes, sliceStart, bytes.length - sliceStart)
+          if (lineTooLong) {
+            pending = Array.emptyByteArray
+            pendingOffset = 0
+            false
+          } else if (emitted == maxLines) {
+            // Stopped immediately after emitting a line terminated by '\n' outside quotes.
+            insideQuote = false
+            prevCarriageReturn = false
+            if (sliceStart < bytes.length) {
+              pendingOffset = sliceStart
+            } else {
+              pending = Array.emptyByteArray
+              pendingOffset = 0
+            }
+            true
+          } else {
+            pending = Array.emptyByteArray
+            pendingOffset = 0
+            if (sliceStart < bytes.length) {
+              appendLeftover(bytes, sliceStart, bytes.length - sliceStart)
+            }
+            true
+          }
         }
-
-        !lineTooLong
       }
     }
 
