@@ -47,6 +47,23 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
             assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
           }
       },
+      test("split CRLF across chunks at exact maximumLineLength") {
+        val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+        val okStream =
+          ZStream.fromChunk(Chunk.fromArray("abc\r".getBytes(StandardCharsets.UTF_8))) ++
+            ZStream.fromChunk(Chunk.fromArray("\ndef".getBytes(StandardCharsets.UTF_8)))
+        val doubleCrStream =
+          ZStream.fromChunk(Chunk.fromArray("abc\r".getBytes(StandardCharsets.UTF_8))) ++
+            ZStream.fromChunk(Chunk.fromArray("\r".getBytes(StandardCharsets.UTF_8))) ++
+            ZStream.never
+        for {
+          ok <- okStream.via(ZioCsvParserVector.parse(options)).runCollect
+          failed <- doubleCrStream.via(ZioCsvParserVector.parse(options)).runDrain.either
+        } yield assertTrue(
+          ok == Chunk(Chunk("abc"), Chunk("def")),
+          failed == Left(CsvParser.Error.LineTooLong(3)),
+        )
+      },
     ),
     test("splitLines handles split multi-byte UTF-8 and empty chunks") {
       val bytes = "a,\"€\ncafé\"\r\nb,d".getBytes(StandardCharsets.UTF_8)
@@ -59,6 +76,27 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
       stream.via(ZioCsvParserVector.splitLines(CsvParser.Options.Defaults)).runCollect.map { result =>
         assertTrue(result == Chunk("a,\"€\ncafé\"", "b,d"))
       }
+    },
+    test("splitLines handles long line across many 1-byte chunks") {
+      val lineLength = 50_000
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = lineLength)
+      val stream =
+        (ZStream.repeat('a'.toByte).take(lineLength.toLong) ++
+          ZStream.fromIterable("\nb".getBytes(StandardCharsets.UTF_8))).rechunk(1)
+
+      stream.via(ZioCsvParserVector.splitLines(options)).runCollect.map { result =>
+        assertTrue(result == Chunk("a" * lineLength, "b"))
+      }
+    },
+    test("splitLines pipeline can be reused across runs") {
+      val pipe = ZioCsvParserVector.splitLines(CsvParser.Options.Defaults)
+      val stream =
+        (ZStream.fromChunk(Chunk.fromArray("a,b\nc".getBytes(StandardCharsets.UTF_8))) ++
+          ZStream.fromChunk(Chunk.fromArray(",d".getBytes(StandardCharsets.UTF_8)))).via(pipe)
+      for {
+        first <- stream.runCollect
+        second <- stream.runCollect
+      } yield assertTrue(first == Chunk("a,b", "c,d"), second == Chunk("a,b", "c,d"))
     },
   )
 
