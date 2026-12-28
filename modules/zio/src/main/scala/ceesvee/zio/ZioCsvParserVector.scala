@@ -57,18 +57,26 @@ object ZioCsvParserVector {
     val maxLineLength = options.maximumLineLength
 
     @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+    def drain(splitter: LineSplitter): ZChannel[Any, Nothing, Chunk[Byte], Any, Error, Chunk[Array[Byte]], Unit] =
+      splitter.splitNext[Chunk](CsvParser.MaxLinesPerChunk) match {
+        case None => ZChannel.fail(Error.LineTooLong(maxLineLength))
+        case Some(lines) if splitter.hasPending =>
+          ZChannel.write(lines) *> drain(splitter)
+        case Some(lines) if lines.isEmpty =>
+          loop(splitter)
+        case Some(lines) =>
+          ZChannel.write(lines) *> loop(splitter)
+      }
+
+    @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
     def loop(splitter: LineSplitter): ZChannel[Any, Nothing, Chunk[Byte], Any, Error, Chunk[Array[Byte]], Unit] =
       ZChannel.readWithCause(
         in = (bytes: Chunk[Byte]) => {
-          splitter.splitChunk[Chunk](bytes.toArray) match {
-            case None =>
-              ZChannel.fail(Error.LineTooLong(maxLineLength))
-            case Some(lines) =>
-              if (lines.isEmpty) {
-                loop(splitter)
-              } else {
-                ZChannel.write(lines) *> loop(splitter)
-              }
+          if (bytes.isEmpty) {
+            loop(splitter)
+          } else {
+            splitter.load(bytes.toArray)
+            drain(splitter)
           }
         },
         halt = cause => ZChannel.refailCause(cause),

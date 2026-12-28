@@ -98,6 +98,32 @@ object ZioCsvParserVectorSpec extends ZIOSpecDefault with ceesvee.CsvParserParse
         second <- stream.runCollect
       } yield assertTrue(first == Chunk("a,b", "c,d"), second == Chunk("a,b", "c,d"))
     },
+    test("splitLines emits bounded chunks for large byte chunks") {
+      val count = CsvParser.MaxLinesPerChunk * 3 + 7
+      val bytes = (0 until count).map(i => s"r${i.toString}").mkString("\r\n").getBytes(StandardCharsets.UTF_8)
+      val stream = ZStream.fromChunk(Chunk.fromArray(bytes))
+
+      stream.via(ZioCsvParserVector.splitLines(CsvParser.Options.Defaults)).chunks.runCollect.map { chunks =>
+        val expected = Chunk.fromIterable((0 until count).map(i => s"r${i.toString}"))
+        assertTrue(
+          chunks.map(_.length) == Chunk.fill(3)(CsvParser.MaxLinesPerChunk) ++ Chunk(6, 1),
+          chunks.flatten == expected,
+        )
+      }
+    },
+    test("oversized line after more than MaxLinesPerChunk lines fails without pulling next chunk") {
+      val options = CsvParser.Options.Defaults.copy(maximumLineLength = 3)
+      val prefix = "a,b\n" * (CsvParser.MaxLinesPerChunk + 5)
+      val bytes = (prefix + "abcd\ne,f").getBytes(StandardCharsets.UTF_8)
+      val stream = ZStream.fromChunk(Chunk.fromArray(bytes)) ++ ZStream.never
+      stream
+        .via(ZioCsvParserVector.parse(options))
+        .runDrain
+        .either
+        .map { failed =>
+          assertTrue(failed == Left(CsvParser.Error.LineTooLong(3)))
+        }
+    },
   )
 
   override protected def parse(lines: Iterable[String], options: CsvParser.Options) = {

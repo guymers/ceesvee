@@ -37,6 +37,36 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
         assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
       }
     },
+    test("decodes large newline chunks in bounded sub-chunks without decoding the whole chunk eagerly") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 10 + 17
+      var decodedCount = 0
+      val underlying = CsvRecordDecoder[Test]
+      val countingDecoder = new CsvRecordDecoder[Test] {
+        override val numFields = underlying.numFields
+        override def decode(fields: IndexedSeq[String]) = {
+          decodedCount += 1
+          underlying.decode(fields)
+        }
+      }
+
+      val input = ZStream.succeed("\n" * rowCount)
+
+      for {
+        firstOnly <- input.via(ZioCsvReader.decode[Test](options)(using countingDecoder)).take(1).runCollect
+        decodedAfterTakeOne = decodedCount
+        chunkSizes <- input
+          .via(ZioCsvReader.decode[Test](options)(using countingDecoder))
+          .chunks
+          .map(_.length)
+          .runCollect
+      } yield {
+        assertTrue(
+          firstOnly.map(_.isLeft) == Chunk(true),
+          decodedAfterTakeOne == CsvParser.MaxLinesPerChunk,
+          chunkSizes == (Chunk.fill(10)(CsvParser.MaxLinesPerChunk) :+ 17),
+        )
+      }
+    },
   )
 
   private val decodeWithHeaderSuite = suite("decodeWithHeader")(
@@ -112,6 +142,13 @@ object ZioCsvReaderSpec extends ZIOSpecDefault {
       val shortOptions = options.copy(maximumLineLength = 3)
       ZioCsvReader.decodeWithHeader(stream, Test.header, shortOptions).runCollect.either.map { result =>
         assertTrue(result == Left(Right(ZioCsvReader.Error.LineTooLong(3))))
+      }
+    },
+    test("emits bounded sub-chunks for large newline chunks") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 4 + 5
+      val stream = ZStream.succeed("a,b,c\n" + ("\n" * rowCount))
+      ZioCsvReader.decodeWithHeader(stream, Test.header, options).chunks.map(_.length).runCollect.map { chunkSizes =>
+        assertTrue(chunkSizes == (Chunk.single(CsvParser.MaxLinesPerChunk - 1) ++ Chunk.fill(3)(CsvParser.MaxLinesPerChunk) :+ 6))
       }
     },
   )

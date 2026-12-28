@@ -189,6 +189,43 @@ object CsvParserVectorSpec extends ZIOSpecDefault
           zeroFail.contains(CsvParser.Error.LineTooLong(0)),
         )
       },
+      suite("LineSplitter.splitNext resumes across LF, CRLF, split CRLF, and quotes within same vector")(
+        (1 to 5).map { maxLines =>
+          test(s"maxLines ${maxLines.toString}") {
+            val completed = List("a,b", "\"c\nd\"", "e,f", "\"quoted\"")
+            val splitter = new CsvParserVector.LineSplitter(100)
+
+            splitter.load("a,b\r".getBytes(charset))
+            val firstChunk = splitter.splitNext[List](maxLines).map(_.map(new String(_, charset)))
+
+            splitter.load("\n\"c\nd\"\r\ne,f\n\"quoted\"\nlast".getBytes(charset))
+            val batches = List.newBuilder[List[String]]
+            while (splitter.hasPending) {
+              val batch = splitter
+                .splitNext[List](maxLines)
+                .getOrElse(throw new AssertionError("unexpected LineTooLong"))
+                .map(new String(_, charset))
+              val _ = batches.addOne(batch)
+            }
+
+            val expectedBatches =
+              completed.grouped(maxLines).toList ++ Option.when(completed.length % maxLines == 0)(Nil)
+
+            assertTrue(
+              firstChunk.contains(Nil),
+              batches.result() == expectedBatches,
+              splitter.hasLeftover,
+              new String(splitter.finish(), charset) == "last",
+            )
+          }
+        },
+      ),
+      test("iterator handles single chunk with more than MaxLinesPerChunk lines") {
+        val count = CsvParser.MaxLinesPerChunk * 3 + 5
+        val input = (0 until count).map(i => s"v${i.toString}").mkString("\n").getBytes(charset)
+        val result = CsvParserVector.parse[List](Iterator.single(input), CsvParser.Options.Defaults).toList
+        assertTrue(result == (0 until count).map(i => List(s"v${i.toString}")).toList)
+      },
     ),
   )
 

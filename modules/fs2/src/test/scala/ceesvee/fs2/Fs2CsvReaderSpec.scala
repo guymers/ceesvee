@@ -51,6 +51,37 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
           assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
         }
     },
+    test("decodes large newline chunks in bounded sub-chunks without decoding the whole chunk eagerly") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 10 + 17
+      var decodedCount = 0
+      val underlying = CsvRecordDecoder[Test]
+      val countingDecoder = new CsvRecordDecoder[Test] {
+        override val numFields = underlying.numFields
+        override def decode(fields: IndexedSeq[String]) = {
+          decodedCount += 1
+          underlying.decode(fields)
+        }
+      }
+
+      val input = Stream.emit("\n" * rowCount).covary[Task]
+
+      for {
+        firstOnly <- input.through(Fs2CsvReader.decode[Task, Test](options)(using D = countingDecoder)).take(1).compile.toList
+        decodedAfterTakeOne = decodedCount
+        chunkSizes <- input
+          .through(Fs2CsvReader.decode[Task, Test](options)(using D = countingDecoder))
+          .chunks
+          .map(_.size)
+          .compile
+          .toList
+      } yield {
+        assertTrue(
+          firstOnly.map(_.isLeft) == List(true),
+          decodedAfterTakeOne == CsvParser.MaxLinesPerChunk,
+          chunkSizes == (List.fill(10)(CsvParser.MaxLinesPerChunk) :+ 17),
+        )
+      }
+    },
   )
 
   private val decodeWithHeaderSuite = suite("decodeWithHeader")(
@@ -131,6 +162,19 @@ object Fs2CsvReaderSpec extends ZIOSpecDefault {
         assertTrue(r1 == Left(CsvParser.Error.LineTooLong(5))) &&
         assertTrue(r2 == Left(CsvParser.Error.LineTooLong(5)))
       }
+    },
+    test("emits bounded sub-chunks for large newline chunks") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 4 + 5
+      val stream = Stream.emit("a,b,c\n" + ("\n" * rowCount)).covary[Task]
+      stream
+        .through(Fs2CsvReader.decodeWithHeader(Test.header, options))
+        .chunks
+        .map(_.size)
+        .compile
+        .toList
+        .map { chunkSizes =>
+          assertTrue(chunkSizes == ((CsvParser.MaxLinesPerChunk - 1) :: List.fill(3)(CsvParser.MaxLinesPerChunk) ::: List(6)))
+        }
     },
   )
 

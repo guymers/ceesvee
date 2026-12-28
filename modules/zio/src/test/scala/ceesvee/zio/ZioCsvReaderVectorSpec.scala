@@ -45,6 +45,36 @@ object ZioCsvReaderVectorSpec extends ZIOSpecDefault {
         assertTrue(result == Left(CsvParser.Error.LineTooLong(3)))
       }
     },
+    test("decodes large newline chunks in bounded sub-chunks without decoding the whole chunk eagerly") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 10 + 17
+      var decodedCount = 0
+      val underlying = CsvRecordDecoder[Test]
+      val countingDecoder = new CsvRecordDecoder[Test] {
+        override val numFields = underlying.numFields
+        override def decode(fields: IndexedSeq[String]) = {
+          decodedCount += 1
+          underlying.decode(fields)
+        }
+      }
+
+      val input = bytesStream("\n" * rowCount)
+
+      for {
+        firstOnly <- input.via(ZioCsvReaderVector.decode[Test](options)(using countingDecoder)).take(1).runCollect
+        decodedAfterTakeOne = decodedCount
+        chunkSizes <- input
+          .via(ZioCsvReaderVector.decode[Test](options)(using countingDecoder))
+          .chunks
+          .map(_.length)
+          .runCollect
+      } yield {
+        assertTrue(
+          firstOnly.map(_.isLeft) == Chunk(true),
+          decodedAfterTakeOne == CsvParser.MaxLinesPerChunk,
+          chunkSizes == (Chunk.fill(10)(CsvParser.MaxLinesPerChunk) :+ 17),
+        )
+      }
+    },
   )
 
   private val decodeWithHeaderSuite = suite("decodeWithHeader")(
@@ -125,6 +155,13 @@ object ZioCsvReaderVectorSpec extends ZIOSpecDefault {
       } yield {
         assertTrue(r1 == Left(Right(ZioCsvReader.Error.LineTooLong(5)))) &&
         assertTrue(r2 == Left(Right(ZioCsvReader.Error.LineTooLong(5))))
+      }
+    },
+    test("emits bounded sub-chunks for large newline chunks") {
+      val rowCount = CsvParser.MaxLinesPerChunk * 4 + 5
+      val stream = bytesStream("a,b,c\n" + ("\n" * rowCount))
+      ZioCsvReaderVector.decodeWithHeader(stream, Test.header, options).chunks.map(_.length).runCollect.map { chunkSizes =>
+        assertTrue(chunkSizes == (Chunk.single(CsvParser.MaxLinesPerChunk - 1) ++ Chunk.fill(3)(CsvParser.MaxLinesPerChunk) :+ 6))
       }
     },
   )
