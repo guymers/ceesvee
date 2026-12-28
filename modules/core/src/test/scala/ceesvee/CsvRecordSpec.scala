@@ -179,6 +179,45 @@ object CsvRecordSpec extends ZIOSpecDefault {
 
         assertTrue(message.exists(_.startsWith(s"Failed to decode ${fields.mkString(",").take(64)} because: ")))
       },
+      test("truncates raw row preview without scanning past the preview limit") {
+        val items = Vector.fill(100)("0123456789")
+        var pulled = 0
+        val countingFields = new Iterable[String] {
+          override def iterator: Iterator[String] = items.iterator.map { s =>
+            pulled += 1
+            s
+          }
+        }
+
+        val err = CsvRecordDecoder.Errors(
+          countingFields,
+          SortedMap(0 -> CsvRecordDecoder.Errors.Field.Custom("bad")),
+          Nil,
+        )
+        val expected = s"Failed to decode ${items.mkString(",").take(64)} because: index 0 bad"
+
+        assertTrue(
+          err.getMessage == expected,
+          pulled <= 7,
+        )
+      },
+      test("preview matches mkString truncation at boundaries and with oversized fields") {
+        val empty = Nil
+        val singleEmpty = List("")
+        val multipleEmpty = List("", "", "")
+        val atBoundaryMinusOne = List("a" * 63, "b")
+        val atBoundary = List("a" * 64, "b")
+        val oversized = List("a" * 10000, "b" * 10000)
+
+        assertTrue(
+          ErrorPreview.formatFields(empty) == empty.mkString(",").take(64),
+          ErrorPreview.formatFields(singleEmpty) == singleEmpty.mkString(",").take(64),
+          ErrorPreview.formatFields(multipleEmpty) == multipleEmpty.mkString(",").take(64),
+          ErrorPreview.formatFields(atBoundaryMinusOne) == atBoundaryMinusOne.mkString(",").take(64),
+          ErrorPreview.formatFields(atBoundary) == atBoundary.mkString(",").take(64),
+          ErrorPreview.formatFields(oversized) == oversized.mkString(",").take(64),
+        )
+      },
       test("does not repeat long invalid URI or ZoneId in message") {
         case class UriZone(uri: URI, zone: ZoneId) derives CsvRecordDecoder
 
