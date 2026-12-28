@@ -25,7 +25,7 @@ trait CsvFieldDecoder[A] { self =>
   }
 }
 
-object CsvFieldDecoder extends CsvFieldDecoder1 {
+object CsvFieldDecoder {
 
   case class Error(raw: String, reason: String)
     extends RuntimeException(s"Failed to decode ${raw.take(64)} because: ${reason.take(128)}")
@@ -85,6 +85,7 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
    */
   val DefaultMaximumBigNumberLength: Int = 1_000
 
+  given byte: CsvFieldDecoder[Byte] = instanceNumberFormat("byte")(_.toByte)
   given short: CsvFieldDecoder[Short] = instanceNumberFormat("short")(_.toShort)
   given int: CsvFieldDecoder[Int] = instanceNumberFormat("int")(_.toInt)
   given long: CsvFieldDecoder[Long] = instanceNumberFormat("long")(_.toLong)
@@ -201,12 +202,5 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     } catch {
       case e: IllegalArgumentException => Left(Error(str, Option(e.getMessage).getOrElse("invalid value")))
     }
-  }
-}
-
-sealed trait CsvFieldDecoder1 { self: CsvFieldDecoder.type =>
-
-  given numeric[T](using N: Numeric[T]): CsvFieldDecoder[T] = instance { str =>
-    N.parseString(str).toRight(Error(str, "invalid numeric value"))
   }
 }
