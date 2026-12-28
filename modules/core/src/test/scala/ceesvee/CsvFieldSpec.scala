@@ -104,11 +104,11 @@ object CsvFieldSpec extends ZIOSpecDefault {
         },
         test("empty") {
           val result = CsvFieldDecoder[Byte].decode("")
-          assertTrue(result == Left(Error("", "invalid numeric value")))
+          assertTrue(result == Left(Error("", "invalid numeric value, required byte")))
         },
         test("invalid") {
           val result = CsvFieldDecoder[Byte].decode("128")
-          assertTrue(result == Left(Error("128", "invalid numeric value")))
+          assertTrue(result == Left(Error("128", "invalid numeric value, required byte")))
         },
       ),
       suite("short")(
