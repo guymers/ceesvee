@@ -77,18 +77,75 @@ object CsvFieldDecoder extends CsvFieldDecoder1 {
     }
   }
 
+  /**
+   * Default maximum character length accepted by [[bigInt]] and [[bigDecimal]].
+   *
+   * Bounds the quadratic cost of `java.math.BigInteger`'s decimal string
+   * constructor when parsing untrusted input with a raised `maximumLineLength`.
+   */
+  val DefaultMaximumBigNumberLength: Int = 1_000
+
   given short: CsvFieldDecoder[Short] = instanceNumberFormat("short")(_.toShort)
   given int: CsvFieldDecoder[Int] = instanceNumberFormat("int")(_.toInt)
   given long: CsvFieldDecoder[Long] = instanceNumberFormat("long")(_.toLong)
   given float: CsvFieldDecoder[Float] = instanceNumberFormat("float")(_.toFloat)
   given double: CsvFieldDecoder[Double] = instanceNumberFormat("double")(_.toDouble)
-  given bigInt: CsvFieldDecoder[BigInt] = instanceNumberFormat("big int")(BigInt(_))
-  given bigDecimal: CsvFieldDecoder[BigDecimal] = instanceNumberFormat("big decimal")(BigDecimal(_))
+
   private inline def instanceNumberFormat[T](typeName: String)(inline to: String => T) = instance { str =>
     try {
       Right(to(str))
     } catch {
       case _: NumberFormatException => Left(Error(str, s"invalid numeric value, required $typeName"))
+    }
+  }
+
+  /**
+   * Rejects inputs longer than [[DefaultMaximumBigNumberLength]] characters.
+   */
+  given bigInt: CsvFieldDecoder[BigInt] = bigInt(DefaultMaximumBigNumberLength)
+
+  /**
+   * Rejects inputs longer than [[DefaultMaximumBigNumberLength]] characters.
+   */
+  given bigDecimal: CsvFieldDecoder[BigDecimal] = bigDecimal(DefaultMaximumBigNumberLength)
+
+  /**
+   * Create a `BigInt` decoder that rejects inputs longer than `maximumLength`
+   * characters.
+   *
+   * Pass `Int.MaxValue` to disable the length check.
+   */
+  def bigInt(maximumLength: Int): CsvFieldDecoder[BigInt] =
+    instanceBoundedNumberFormat("big int", maximumLength)(BigInt(_))
+
+  /**
+   * Create a `BigDecimal` decoder that rejects inputs longer than
+   * `maximumLength` characters.
+   *
+   * Pass `Int.MaxValue` to disable the length check.
+   */
+  def bigDecimal(maximumLength: Int): CsvFieldDecoder[BigDecimal] =
+    instanceBoundedNumberFormat("big decimal", maximumLength)(BigDecimal(_))
+
+  private inline def instanceBoundedNumberFormat[T](
+    typeName: String,
+    maximumLength: Int,
+  )(inline to: String => T) = {
+    require(
+      maximumLength > 0,
+      s"maximumLength must be positive, got ${maximumLength.toString}",
+    )
+    instance { str =>
+      if (str.length > maximumLength) {
+        val maxLengthReason = s"numeric value exceeded maximum length of ${maximumLength.toString}, required $typeName"
+        Left(Error(str, maxLengthReason))
+      } else {
+        try {
+          Right(to(str))
+        } catch {
+          case _: NumberFormatException => Left(Error(str, s"invalid numeric value, required $typeName"))
+        }
+      }
     }
   }
 

@@ -51,6 +51,43 @@ object CsvReaderSpec extends ZIOSpecDefault {
 
         assertTrue(result.failed.toOption.contains(CsvParser.Error.LineTooLong(3)))
       },
+      test("rejects oversized BigInt and BigDecimal fields with raised maximumLineLength") {
+        case class BigRow(description: String, count: BigInt, amount: BigDecimal) derives CsvRecordDecoder
+        val longOptions = options.copy(maximumLineLength = 1_000_000)
+        val longDescription = "d" * 50_000
+        val hugeDigits = "9" * 999_000
+        val csv = s"$longDescription,42,12.34\nok,$hugeDigits,1.0\nok,1,$hugeDigits\n"
+        val result = CsvReader.decode[BigRow](Iterator(csv), longOptions).toList
+        val maxLen = CsvFieldDecoder.DefaultMaximumBigNumberLength.toString
+
+        assertTrue(
+          result == List(
+            Right(BigRow(longDescription, BigInt(42), BigDecimal("12.34"))),
+            Left(
+              CsvRecordDecoder.Errors(
+                raw = Vector("ok", hugeDigits, "1.0"),
+                errors = SortedMap(
+                  1 -> CsvRecordDecoder.Errors.Field.Invalid(
+                    CsvFieldDecoder.Error(hugeDigits, s"numeric value exceeded maximum length of $maxLen, required big int"),
+                  ),
+                ),
+                records = Nil,
+              ),
+            ),
+            Left(
+              CsvRecordDecoder.Errors(
+                raw = Vector("ok", "1", hugeDigits),
+                errors = SortedMap(
+                  2 -> CsvRecordDecoder.Errors.Field.Invalid(
+                    CsvFieldDecoder.Error(hugeDigits, s"numeric value exceeded maximum length of $maxLen, required big decimal"),
+                  ),
+                ),
+                records = Nil,
+              ),
+            ),
+          ),
+        )
+      },
     ),
     suite("decodeWithHeader")(
       suite("missing headers")(
