@@ -321,6 +321,49 @@ object CsvFieldSpec extends ZIOSpecDefault {
           assert(CsvFieldDecoder.bigDecimal(0))(Assertion.throwsA[IllegalArgumentException]) &&
           assert(CsvFieldDecoder.bigDecimal(-1))(Assertion.throwsA[IllegalArgumentException])
         },
+        suite("scale limit")(
+          test("within default") {
+            val max = CsvFieldDecoder.DefaultBigDecimalScaleLimit - 1
+            def decodes(raw: String) = CsvFieldDecoder[BigDecimal].decode(raw) == Right(BigDecimal(raw))
+            assertTrue(
+              decodes(s"1e${max.toString}"),
+              decodes(s"1e-${max.toString}"),
+            )
+          },
+          test("exceeds default") {
+            val limit = CsvFieldDecoder.DefaultBigDecimalScaleLimit
+            val reason = s"numeric value exceeded scale limit of ${limit.toString}, required big decimal"
+            def fails(raw: String) = CsvFieldDecoder[BigDecimal].decode(raw) == Left(Error(raw, reason))
+            assertTrue(
+              fails(s"1e${limit.toString}"),
+              fails(s"1e-${limit.toString}"),
+              fails("1e100000000"),
+              // 1e2147483648 has a scale of Int.MinValue
+              fails("1e2147483647"),
+              fails("1e-2147483647"),
+              fails("1e2147483648"),
+            )
+          },
+          test("custom") {
+            val decoder = CsvFieldDecoder.bigDecimal(maximumLength = 10, scaleLimit = 3)
+            val reason = "numeric value exceeded scale limit of 3, required big decimal"
+            assertTrue(
+              decoder.decode("1.23") == Right(BigDecimal("1.23")),
+              decoder.decode("1.234") == Left(Error("1.234", reason)),
+              decoder.decode("1e2") == Right(BigDecimal("1e2")),
+              decoder.decode("1e3") == Left(Error("1e3", reason)),
+            )
+          },
+          test("rejects non-positive") {
+            assert(CsvFieldDecoder.bigDecimal(10, 0))(Assertion.throwsA[IllegalArgumentException]) &&
+            assert(CsvFieldDecoder.bigDecimal(10, -1))(Assertion.throwsA[IllegalArgumentException])
+          },
+        ),
+        test("does not round to the default math context") {
+          val raw = "1." + "3" * 100
+          val result = CsvFieldDecoder[BigDecimal].decode(raw)
+          assertTrue(result.map(_.toString) == Right(raw))
+        },
         test("empty") {
           val result = CsvFieldDecoder[BigDecimal].decode("")
           assertTrue(result == Left(Error("", "invalid numeric value, required big decimal")))

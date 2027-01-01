@@ -18,7 +18,7 @@ object TestFiles {
     // https://www.gov.uk/government/statistical-data-sets/price-paid-data-downloads
     "uk-property-sales-price-paid-2019.csv" -> (
       "http://prod.publicdata.landregistry.gov.uk.s3-website-eu-west-1.amazonaws.com/pp-2019.csv",
-      "d3ea16528a724a47c8829cbc9ca484a1f6fed16a",
+      "d4cba86433fe1231bdae730d3c83d708e7083d43",
     ),
   )
 

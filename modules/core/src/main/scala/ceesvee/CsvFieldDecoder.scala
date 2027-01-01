@@ -85,6 +85,17 @@ object CsvFieldDecoder {
    */
   val DefaultMaximumBigNumberLength: Int = 1_000
 
+  /**
+   * Default exclusive limit of the absolute scale accepted by [[bigDecimal]].
+   *
+   * Short inputs like `1e100000000` are cheap to parse but operations on the
+   * result, such as `toBigInt` and `setScale`, can take seconds.
+   *
+   * @see
+   *   https://github.com/plokhotnyuk/jsoniter-scala/blob/v2.45.0/jsoniter-scala-core/js/src/main/scala/com/github/plokhotnyuk/jsoniter_scala/core/JsonReader.scala#L5758
+   */
+  val DefaultBigDecimalScaleLimit: Int = 6178
+
   given byte: CsvFieldDecoder[Byte] = instanceNumberFormat("byte")(_.toByte)
   given short: CsvFieldDecoder[Short] = instanceNumberFormat("short")(_.toShort)
   given int: CsvFieldDecoder[Int] = instanceNumberFormat("int")(_.toInt)
@@ -106,40 +117,49 @@ object CsvFieldDecoder {
   given bigInt: CsvFieldDecoder[BigInt] = bigInt(DefaultMaximumBigNumberLength)
 
   /**
-   * Rejects inputs longer than [[DefaultMaximumBigNumberLength]] characters.
+   * Create a `BigInt` decoder that rejects inputs longer than `maximumLength`
+   * characters.
+   */
+  def bigInt(maximumLength: Int): CsvFieldDecoder[BigInt] = instanceBoundedNumberFormat("big int", maximumLength)(BigInt(_))
+
+  /**
+   * Rejects inputs longer than [[DefaultMaximumBigNumberLength]] characters and
+   * values with an absolute scale of [[DefaultBigDecimalScaleLimit]] or more.
    */
   given bigDecimal: CsvFieldDecoder[BigDecimal] = bigDecimal(DefaultMaximumBigNumberLength)
 
   /**
-   * Create a `BigInt` decoder that rejects inputs longer than `maximumLength`
-   * characters.
-   *
-   * Pass `Int.MaxValue` to disable the length check.
+   * Create a `BigDecimal` decoder that rejects inputs longer than
+   * `maximumLength` characters and values with an absolute scale of
+   * [[DefaultBigDecimalScaleLimit]] or more.
    */
-  def bigInt(maximumLength: Int): CsvFieldDecoder[BigInt] =
-    instanceBoundedNumberFormat("big int", maximumLength)(BigInt(_))
+  @SuppressWarnings(Array("org.wartremover.warts.Overloading"))
+  def bigDecimal(maximumLength: Int): CsvFieldDecoder[BigDecimal] = bigDecimal(maximumLength, DefaultBigDecimalScaleLimit)
 
   /**
    * Create a `BigDecimal` decoder that rejects inputs longer than
-   * `maximumLength` characters.
-   *
-   * Pass `Int.MaxValue` to disable the length check.
+   * `maximumLength` characters and values with an absolute scale of
+   * `scaleLimit` or more.
    */
-  def bigDecimal(maximumLength: Int): CsvFieldDecoder[BigDecimal] =
-    instanceBoundedNumberFormat("big decimal", maximumLength)(BigDecimal(_))
+  @SuppressWarnings(Array("org.wartremover.warts.Overloading"))
+  def bigDecimal(maximumLength: Int, scaleLimit: Int): CsvFieldDecoder[BigDecimal] = {
+    require(scaleLimit > 0, s"scaleLimit must be positive, got ${scaleLimit.toString}")
+    instanceBoundedNumberFormat("big decimal", maximumLength)(BigDecimal(_)).emap { value =>
+      // avoids `Math.abs` as it returns a negative value for `Int.MinValue`
+      if (value.scale >= scaleLimit || value.scale <= -scaleLimit) {
+        Left(s"numeric value exceeded scale limit of ${scaleLimit.toString}, required big decimal")
+      } else Right(value)
+    }
+  }
 
   private inline def instanceBoundedNumberFormat[T](
     typeName: String,
     maximumLength: Int,
   )(inline to: String => T) = {
-    require(
-      maximumLength > 0,
-      s"maximumLength must be positive, got ${maximumLength.toString}",
-    )
+    require(maximumLength > 0, s"maximumLength must be positive, got ${maximumLength.toString}")
     instance { str =>
       if (str.length > maximumLength) {
-        val maxLengthReason = s"numeric value exceeded maximum length of ${maximumLength.toString}, required $typeName"
-        Left(Error(str, maxLengthReason))
+        Left(Error(str, s"numeric value exceeded maximum length of ${maximumLength.toString}, required $typeName"))
       } else {
         try {
           Right(to(str))
